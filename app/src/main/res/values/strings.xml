@@ -64,7 +64,7 @@
     <!-- 提示与错误 -->
     <string name="notice_identity_missing">安装包不完整，连不了手机，请重新安装。</string>
     <string name="notice_identity_invalid">安装包不完整，连不了手机（%1$s），请重新安装。</string>
-    <string name="notice_vpn_required">有线连接需要 VPN 授权：只用来建一块本应用专用的虚拟网卡连手机，不影响车机自己上网。</string>
+    <string name="notice_vpn_required">当前有线方式使用系统 VPN。请在系统弹窗确认，应用才能建立连接手机的虚拟网卡。</string>
     <string name="notice_vpn_unavailable">这台车机不能用 VPN，无法有线连接：%1$s</string>
     <string name="notice_trust_corrupt">配对记录文件损坏（%1$s）。清除后，已配对的手机都要重新输入连接码。</string>
     <string name="notice_trust_unavailable">读不了配对记录：%1$s</string>
@@ -90,7 +90,7 @@
     <string name="end_wired_phone_unplugged">手机断开了（拔掉了数据线，或者手机结束了连接）</string>
     <string name="end_wired_link_lost">USB 连接出错</string>
     <string name="end_wired_vpn_revoked">VPN 授权被撤销（被别的 VPN 应用顶替，或在系统设置里断开了）</string>
-    <string name="end_wired_tunnel_closed">虚拟网卡被系统关闭</string>
+    <string name="end_wired_tunnel_closed">有线网络数据通道已关闭</string>
     <string name="end_wired_error">意外错误</string>
     <string name="end_session_handshake_timeout">手机没有按时完成握手</string>
     <string name="end_session_auth_closed">配对没有完成：手机断开了认证（在手机上取消了，或者连接码输错了）</string>

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "ipv4_tunnel.h"
+#include "session_sockets.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -71,6 +72,15 @@ static int unicast(uint32_t address, uint32_t mask) {
     return first > 0 && first < 224 && first != 127 && host != 0 && host != ~mask;
 }
 
+struct netif *oh_lwip_interface(uint64_t token) {
+    return token && token == stack.token ? &stack.iface : NULL;
+}
+
+int oh_lwip_peer_allowed(uint64_t token, uint32_t peer) {
+    return oh_lwip_interface(token) && peer != stack.address && unicast(peer, stack.mask) &&
+        (peer & stack.mask) == (stack.address & stack.mask);
+}
+
 static err_t queue_output(struct netif *iface, struct pbuf *p, const ip4_addr_t *to) {
     if (!stack.token || iface != &stack.iface || !ip4_addr_netcmp(to, netif_ip4_addr(iface), netif_ip4_netmask(iface))) {
         return ERR_RTE;
@@ -126,8 +136,7 @@ int openhc_lwip_ipv4_input(uint64_t token, const uint8_t *bytes, size_t length) 
     uint32_t from = ipv4_number(bytes + 12);
     // NCM's Ethernet endpoint already handles ARP. This interface accepts only IPv4 unicast for itself.
     if ((bytes[0] >> 4) != 4 || header < 20 || header > total || total != length ||
-        ipv4_number(bytes + 16) != stack.address || from == stack.address ||
-        !unicast(from, stack.mask) || (from & stack.mask) != (stack.address & stack.mask)) return 0;
+        ipv4_number(bytes + 16) != stack.address || !oh_lwip_peer_allowed(token, from)) return 0;
     sys_check_timeouts();
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)length, PBUF_RAM);
     if (p == NULL) return 0;
@@ -153,6 +162,7 @@ int openhc_lwip_ipv4_read(uint64_t token, uint8_t *out, size_t capacity) {
 
 void openhc_lwip_ipv4_close(uint64_t token) {
     if (!token || token != stack.token) return;
+    oh_socket_shutdown_all();
     netif_set_link_down(&stack.iface);
     netif_set_down(&stack.iface);
     netif_remove(&stack.iface);

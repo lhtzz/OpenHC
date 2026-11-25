@@ -2,13 +2,6 @@ package io.github.gcbond.openhc.core.session
 
 import java.io.Closeable
 import java.io.IOException
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.Inet4Address
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -16,7 +9,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 用 java.net 阻塞 I/O 执行 [SessionLogic] 给出的动作，安卓和电脑通用（不引用安卓类）。
+ * 用 [SessionSockets] 阻塞 I/O 执行 [SessionLogic] 的动作；默认用 java.net，不引用安卓类。
  *
  * 线程：
  * - 一个**协议线程**：会话的所有方法、全部写操作、事件回调都在这个线程上串行执行；
@@ -39,6 +32,7 @@ class SocketRunner(
     /** 会话事件，在协议线程上回调；回调里不要阻塞太久，抛出的异常只记日志。 */
     private val events: (SessionEvent) -> Unit,
     private val options: Options = Options(),
+    private val sockets: SessionSockets = SystemSessionSockets,
 ) : Closeable {
 
     class Options(
@@ -113,16 +107,16 @@ class SocketRunner(
         protected abstract fun closeSocket()
     }
 
-    private class ListenerResource(id: Int, val server: ServerSocket) : Resource(id) {
+    private class ListenerResource(id: Int, val server: SessionSockets.Listener) : Resource(id) {
         override fun closeSocket() = closeQuietly(server)
     }
 
-    private class ConnectionResource(id: Int, val socket: Socket, buffers: Int, size: Int) : Resource(id) {
+    private class ConnectionResource(id: Int, val socket: SessionSockets.Tcp, buffers: Int, size: Int) : Resource(id) {
         val pool = BufferPool(buffers, size)
         override fun closeSocket() = closeQuietly(socket)
     }
 
-    private class UdpResource(id: Int, val socket: DatagramSocket, buffers: Int, size: Int) : Resource(id) {
+    private class UdpResource(id: Int, val socket: SessionSockets.Udp, buffers: Int, size: Int) : Resource(id) {
         val pool = BufferPool(buffers, size)
         override fun closeSocket() = closeQuietly(socket)
     }
@@ -294,12 +288,9 @@ class SocketRunner(
     }
 
     private fun listen(action: SessionAction.Listen) {
-        val server = ServerSocket()
-        try {
-            server.reuseAddress = true
-            server.bind(InetSocketAddress(InetAddress.getByName(action.host), action.port), options.listenBacklog)
+        val server = try {
+            sockets.listen(action.host, action.port, options.listenBacklog)
         } catch (e: IOException) {
-            closeQuietly(server)
             val message = "在 ${action.host}:${action.port} 开监听失败：${describe(e)}"
             immediate.add { session.onIoError(action.id, message, now()) }
             return
@@ -316,11 +307,17 @@ class SocketRunner(
     }
 
     private fun connect(action: SessionAction.Connect) {
-        val socket = Socket()
+        val socket = try {
+            sockets.tcp()
+        } catch (e: IOException) {
+            val message = "创建 TCP socket 失败：${describe(e)}"
+            immediate.add { session.onIoError(action.id, message, now()) }
+            return
+        }
         val connection = ConnectionResource(action.id, socket, options.buffersPerConnection, options.readBufferBytes)
         val thread = newThread(action.channel, action.id) {
             try {
-                socket.connect(InetSocketAddress(InetAddress.getByName(action.host), action.port), options.connectTimeoutMillis)
+                socket.connect(action.host, action.port, options.connectTimeoutMillis)
             } catch (e: IOException) {
                 if (!connection.closed.get()) {
                     post(Input.Failed(action.id, "连接 ${action.host}:${action.port} 失败：${describe(e)}"))
@@ -340,7 +337,7 @@ class SocketRunner(
     private fun write(action: SessionAction.Write) {
         val connection = lookup(action.id) as? ConnectionResource ?: return
         try {
-            connection.socket.getOutputStream().write(action.bytes)
+            connection.socket.write(action.bytes)
         } catch (e: IOException) {
             if (!connection.closed.get()) {
                 val message = "写 ${action.bytes.size} 字节失败：${describe(e)}"
@@ -350,12 +347,9 @@ class SocketRunner(
     }
 
     private fun openUdp(action: SessionAction.OpenUdp) {
-        var socket: DatagramSocket? = null
-        try {
-            socket = DatagramSocket(InetSocketAddress(InetAddress.getByName(action.localHost), 0))
-            socket.connect(InetSocketAddress(InetAddress.getByName(action.remoteHost), action.remotePort))
+        val socket = try {
+            sockets.udp(action.localHost, 0, action.remoteHost, action.remotePort)
         } catch (e: IOException) {
-            socket?.let { closeQuietly(it) }
             val message = "开 UDP（${action.localHost} → ${action.remoteHost}:${action.remotePort}）失败：${describe(e)}"
             immediate.add { session.onIoError(action.id, message, now()) }
             return
@@ -370,9 +364,8 @@ class SocketRunner(
     }
 
     private fun bindUdp(action: SessionAction.BindUdp) {
-        val socket: DatagramSocket
-        try {
-            socket = DatagramSocket(InetSocketAddress(InetAddress.getByName(action.localHost), action.localPort))
+        val socket = try {
+            sockets.udp(action.localHost, action.localPort)
         } catch (e: IOException) {
             val message = "绑 UDP（${action.localHost}:${action.localPort}）失败：${describe(e)}"
             immediate.add { session.onIoError(action.id, message, now()) }
@@ -392,7 +385,7 @@ class SocketRunner(
     private fun sendDatagram(action: SessionAction.SendDatagram) {
         val udp = lookup(action.id) as? UdpResource ?: return
         try {
-            udp.socket.send(DatagramPacket(action.bytes, action.bytes.size))
+            udp.socket.send(action.bytes)
         } catch (e: IOException) {
             if (!udp.closed.get()) {
                 val message = "发 UDP 数据报失败：${describe(e)}"
@@ -435,11 +428,11 @@ class SocketRunner(
     // ---------------- 读线程 ----------------
 
     private fun acceptLoop(listener: ListenerResource, action: SessionAction.Listen) {
-        val socket: Socket
+        val socket: SessionSockets.Tcp
         try {
             while (true) {
                 val candidate = listener.server.accept()
-                val local = candidate.localAddress?.hostAddress
+                val local = candidate.localHost
                 if (action.requireLocalHost == null || local == action.requireLocalHost) {
                     socket = candidate
                     break
@@ -457,9 +450,7 @@ class SocketRunner(
             return
         }
         rejectExtraConnections(listener, action)
-        val address = socket.inetAddress
-        val remote = (address as? Inet4Address)?.hostAddress ?: address?.hostAddress ?: ""
-        post(Input.Accepted(action.acceptId, remote))
+        post(Input.Accepted(action.acceptId, socket.remoteHost.orEmpty()))
         readLoop(connection)
     }
 
@@ -478,7 +469,7 @@ class SocketRunner(
                 rejected++
                 if (rejected <= MAX_REJECT_LOGS) {
                     options.log(
-                        "${action.channel.label}：这个监听已经接受过一条连接，又连进来一条（来自 ${extra.inetAddress?.hostAddress}），" +
+                        "${action.channel.label}：这个监听已经接受过一条连接，又连进来一条（来自 ${extra.remoteHost}），" +
                             "已关闭" + if (rejected == MAX_REJECT_LOGS) "；之后的不再记" else "",
                     )
                 }
@@ -492,16 +483,10 @@ class SocketRunner(
     }
 
     private fun readLoop(connection: ConnectionResource) {
-        val input = try {
-            connection.socket.getInputStream()
-        } catch (e: IOException) {
-            if (!connection.closed.get()) post(Input.Failed(connection.id, "取输入流失败：${describe(e)}"))
-            return
-        }
         while (true) {
             val buffer = connection.pool.take(connection.closed) ?: return
             val n = try {
-                input.read(buffer)
+                connection.socket.read(buffer)
             } catch (e: IOException) {
                 connection.pool.give(buffer)
                 if (!connection.closed.get()) post(Input.Failed(connection.id, "读失败：${describe(e)}"))
@@ -523,15 +508,14 @@ class SocketRunner(
     private fun udpLoop(udp: UdpResource) {
         while (true) {
             val buffer = udp.pool.take(udp.closed) ?: return
-            val packet = DatagramPacket(buffer, buffer.size)
-            try {
-                udp.socket.receive(packet)
+            val length = try {
+                udp.socket.receive(buffer)
             } catch (e: IOException) {
                 udp.pool.give(buffer)
                 if (!udp.closed.get()) post(Input.Failed(udp.id, "收 UDP 失败：${describe(e)}"))
                 return
             }
-            post(Input.Datagram(udp.id, buffer, packet.length, udp.pool))
+            post(Input.Datagram(udp.id, buffer, length, udp.pool))
         }
     }
 
@@ -571,22 +555,12 @@ class SocketRunner(
 
         fun describe(e: Throwable): String = e.javaClass.simpleName + (e.message?.let { "：$it" } ?: "")
 
-        // 在 Android API 16～18 上，Socket/ServerSocket 有 close()，但还不实现 Closeable。
-        // 保留具体类型，避免旧 Dalvik 在关闭手机连接时做不成立的接口转换。
-        fun closeQuietly(socket: Socket) = closeTcp { socket.close() }
-
-        fun closeQuietly(server: ServerSocket) = closeTcp { server.close() }
-
-        private inline fun closeTcp(close: () -> Unit) {
+        fun closeQuietly(socket: Closeable) {
             try {
-                close()
+                socket.close()
             } catch (_: IOException) {
                 // 套接字已经失效时仍继续关闭其他资源。
             }
-        }
-
-        fun closeQuietly(socket: DatagramSocket) {
-            socket.close()
         }
     }
 }

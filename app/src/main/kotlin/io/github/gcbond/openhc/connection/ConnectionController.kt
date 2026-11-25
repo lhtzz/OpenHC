@@ -27,15 +27,18 @@ import io.github.gcbond.openhc.core.session.ReceiverSession
 import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.SessionLayer
 import io.github.gcbond.openhc.core.session.SocketRunner
+import io.github.gcbond.openhc.core.session.SystemSessionSockets
 import io.github.gcbond.openhc.core.session.VideoParameters
 import io.github.gcbond.openhc.input.MediaKeys
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.platform.net.LwipIpv4Tunnel
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
 import io.github.gcbond.openhc.platform.usb.UsbDescriber
 import io.github.gcbond.openhc.platform.usb.UsbStage
-import io.github.gcbond.openhc.platform.usb.WiredSession
 import io.github.gcbond.openhc.platform.usb.WiredEndReason
+import io.github.gcbond.openhc.platform.usb.WiredNetwork
+import io.github.gcbond.openhc.platform.usb.WiredSession
 import io.github.gcbond.openhc.platform.usb.WiredSessionConfig
 import io.github.gcbond.openhc.platform.usb.WiredState
 import io.github.gcbond.openhc.platform.usb.WiredTimeouts
@@ -66,10 +69,9 @@ import kotlin.concurrent.thread
  * 有连接要求期间由前台服务 [ConnectionService] 保活，切到后台也不断。
  *
  * 一次连接里各零件的接线顺序：
- * 1. 读身份资产、查 VPN 授权、打开信任库、定蓝牙地址和画布、选控制端口，建 [ReceiverConfig]（声明接受触摸）；
- * 2. 起前台服务；用 [SocketRunner] 跑 [ReceiverSession]：控制监听绑通配地址，只接受连到车机 IP 的连接；
- * 3. 收到 ControlListening(端口) 后，用 nearby 按这个端口和配置里同一个蓝牙地址生成 carInfo，开 [WiredSession] 等手机
- *    （监听事先绑在通配地址上，网卡就绪时不用再绑）；
+ * 1. 读身份资产、选有线网络方式（使用系统 VPN 时检查授权）、打开信任库，准备蓝牙地址、画布和端口，建 [ReceiverConfig]；
+ * 2. 起前台服务，用 [SocketRunner] 跑 [ReceiverSession]，在所选网络上提前开控制监听；
+ * 3. 收到 ControlListening(端口) 后，用 nearby 按这个端口和配置里同一个蓝牙地址生成 carInfo，开 [WiredSession] 等手机；
  * 4. 收到 VideoNegotiated 时在协议线程上建 [VideoDecoder] 接到会话的视频回调，之后每帧同步送进解码器；
  * 5. 会话事件、有线状态映射成 [ConnectionSignal]，归并成 [state] 给界面。
  *
@@ -146,8 +148,15 @@ class ConnectionController(context: Context) {
     /** 首页「开始」。 */
     fun start() = post { onStartRequest(StartTrigger.BUTTON) }
 
-    /** 应用被「设备接入」拉起（插线）。手机重新枚举也会走到这里，按 [StartPolicy] 忽略。 */
-    fun onUsbAttached() = post { onStartRequest(StartTrigger.USB_ATTACH) }
+    /** 应用被 USB 设备接入事件拉起（插线或手机切成网卡）。已有会话时通知它检查设备。 */
+    fun onUsbAttached() = post {
+        val current = attempt
+        if (current == null) {
+            onStartRequest(StartTrigger.USB_ATTACH)
+        } else if (!current.tearingDown) {
+            current.wired?.onUsbAttached()
+        }
+    }
 
     /** 等拔线重插时，用户坚持马上再试（例如手机其实已经换过）。 */
     fun retryNow() = post {
@@ -276,13 +285,15 @@ class ConnectionController(context: Context) {
 
     private fun beginAttempt() {
         if (attempt != null) return
+        val startedAtMs = SystemClock.elapsedRealtime()
         val identity = when (val loaded = IdentityLoader.load(app)) {
             is IdentityLoader.Result.Loaded -> loaded.assets
             IdentityLoader.Result.Missing -> return block(Notice.IdentityMissing)
             is IdentityLoader.Result.Invalid -> return block(Notice.IdentityInvalid(loaded.reason))
         }
-        // 每次开始前都重查：别的 VPN 应用被启用后，本应用的授权会被取代。
-        when (val consent = VpnConsent.check(app)) {
+        // 后端锁定在本次会话。只在需要 Android VPN 的模式下重查授权。
+        val useLwip = settings.wiredLwipEnabled
+        if (!useLwip) when (val consent = VpnConsent.check(app)) {
             VpnConsent.Status.Granted -> Unit
             is VpnConsent.Status.NeedsUserConsent -> return block(Notice.VpnConsentRequired)
             is VpnConsent.Status.Unavailable -> return block(Notice.VpnUnavailable(consent.reason))
@@ -306,9 +317,17 @@ class ConnectionController(context: Context) {
         }
         DisplayArea.activeFullScreen = fullScreen
         val clarity = ClarityPreferences(app).clarity
-        val port = try {
-            pickControlPort()
+        // 先打开应用内接口并监听，成功之后才给手机发 carInfo，不消耗坏掉的启动尝试。
+        val localTunnel = if (useLwip) try {
+            LwipIpv4Tunnel.open(CAR_ADDRESS, WIRED_PREFIX_LENGTH)
         } catch (e: IOException) {
+            DiagnosticLog.log(TAG_SESSION, "lwIP 数据面未就绪：${e.message}")
+            return block(Notice.StartFailed("免 VPN 后端启动失败：${e.message}；可在设置中关闭「有线免 VPN」后重试"))
+        } else null
+        val port = try {
+            localTunnel?.sockets?.listen(CAR_IP, 0, 1)?.use { it.localPort } ?: pickControlPort()
+        } catch (e: IOException) {
+            localTunnel?.close()
             return block(Notice.StartFailed("找不到能用的端口：${e.message}"))
         }
         val audio = AudioPreferences(app).toSettings()
@@ -320,6 +339,7 @@ class ConnectionController(context: Context) {
                 bluetoothAddress = bluetooth.address,
                 localIp = CAR_IP,
                 controlPort = port,
+                controlBindHost = if (localTunnel != null) CAR_IP else "0.0.0.0",
                 display = display.withClarity(clarity),
                 authEnvelopeVersion = identity.authEnvelopeVersion,
                 trustStore = trustStore,
@@ -329,12 +349,16 @@ class ConnectionController(context: Context) {
                 mic = mic,
             )
         } catch (e: IllegalArgumentException) {
+            localTunnel?.close()
             return block(Notice.StartFailed("配置不合法：${e.message}"))
         }
-        if (!requestForeground()) return block(Notice.StartFailed(FOREGROUND_FAILED))
+        if (!requestForeground()) {
+            localTunnel?.close()
+            return block(Notice.StartFailed(FOREGROUND_FAILED))
+        }
 
         val grace = UsbAutoConnectPolicy.permissionGraceMs(UsbAutoConnect.isEnabled(app), settings.usbAttachAccepted)
-        val current = Attempt(++attemptCounter, identity, config, grace, bluetooth.source)
+        val current = Attempt(++attemptCounter, identity, config, grace, bluetooth.source, localTunnel, startedAtMs)
         attempt = current
         inputTarget = current
         Log.i(
@@ -351,6 +375,7 @@ class ConnectionController(context: Context) {
             "第 ${current.id} 次连接的车机麦克风：" +
                 (mic?.toString() ?: if (micGranted) "关（设置里关了，不声明麦克风）" else "不声明（没有录音权限）"),
         )
+        DiagnosticLog.log(TAG_SESSION, "[${current.id}] 有线网络后端：${if (useLwip) "lwIP（免系统 VPN）" else "Android VPN"}")
         DiagnosticLog.log(TAG_SESSION, "[${current.id}] 有线车机身份：${current.identitySnapshot().diagnostic(lastWiredPairing)}")
         apply(ConnectionSignal.AttemptStarted(current.id))
         current.runner.start()
@@ -374,7 +399,12 @@ class ConnectionController(context: Context) {
         val config: ReceiverConfig,
         val permissionGraceMs: Long,
         private val bluetoothSource: BluetoothSource,
+        val localTunnel: LwipIpv4Tunnel?,
+        val startedAtMs: Long,
     ) {
+        @Volatile
+        var networkReadyAtMs: Long? = null
+
         fun identitySnapshot(): WiredIdentitySnapshot {
             val key = config.trustStore.findLocalIdentity(
                 ServiceId.of(identity.authService),
@@ -405,6 +435,7 @@ class ConnectionController(context: Context) {
             session,
             { event -> onProtocolEvent(this, event) },
             SocketRunner.Options(threadName = "OpenHC-Session-$id", log = { Log.i(TAG_SESSION, "[$id] $it") }),
+            sockets = localTunnel?.sockets ?: SystemSessionSockets,
         )
 
         init {
@@ -464,7 +495,10 @@ class ConnectionController(context: Context) {
     private fun onProtocolEvent(current: Attempt, event: SessionEvent) {
         if (event is SessionEvent.Diagnostic) Log.d(TAG_SESSION, "[${current.id}] $event") else Log.i(TAG_SESSION, "[${current.id}] $event")
         val checkpoint = when (event) {
-            is SessionEvent.PhoneConnected -> "手机的 TCP 控制连接已建立"
+            is SessionEvent.PhoneConnected -> {
+                val elapsed = current.networkReadyAtMs?.let { "（距 USB 网卡就绪 ${SystemClock.elapsedRealtime() - it}ms）" }
+                "手机的 TCP 控制连接已建立${elapsed.orEmpty()}"
+            }
             is SessionEvent.ControlHandshakeCompleted -> "控制握手完成"
             is SessionEvent.AuthStarted -> "开始认证：${event.mode}"
             is SessionEvent.ShowPinCode -> "已生成连接码（不记录内容）"
@@ -563,6 +597,7 @@ class ConnectionController(context: Context) {
         val wiredConfig = WiredSessionConfig(
             carInfo = carInfo,
             carAddress = CAR_ADDRESS,
+            prefixLength = WIRED_PREFIX_LENGTH,
             timeouts = WiredTimeouts(permissionGraceMs = current.permissionGraceMs),
             vpnSessionName = VPN_SESSION_NAME,
             vpnConfigureIntent = AppIntents.openApp(app),
@@ -571,10 +606,16 @@ class ConnectionController(context: Context) {
             override fun onStateChanged(state: WiredState) {
                 post { onWiredState(current, state) }
             }
-            // 控制监听事先绑在通配地址上，网卡就绪时不用再绑。
-        }, diagnosticLog = { DiagnosticLog.log("OpenHC-Wired", "[${current.id}] $it") })
+
+            override fun onNetworkReady(network: WiredNetwork) {
+                current.networkReadyAtMs = SystemClock.elapsedRealtime()
+            }
+        }, localTunnel = current.localTunnel, diagnosticLog = { DiagnosticLog.log("OpenHC-Wired", "[${current.id}] $it") })
         current.wired = wired
-        Log.i(TAG, "控制监听已就绪（端口 $port），carInfo ${carInfo.size} 字节已生成，开始等手机")
+        DiagnosticLog.log(
+            TAG_SESSION,
+            "[${current.id}] 控制监听和 carInfo 已就绪（车机连接准备 ${SystemClock.elapsedRealtime() - current.startedAtMs}ms）",
+        )
         wired.start()
     }
 
@@ -688,6 +729,8 @@ class ConnectionController(context: Context) {
     private fun maybeFinish(current: Attempt) {
         if (current.finished || !current.tearingDown || !current.runner.isTerminated) return
         if (current.wired != null && !current.wiredEnded) return
+        // 协议 socket 和 NCM 搬运都结束后才销毁应用内 IPv4 接口。
+        current.localTunnel?.close()
         current.finished = true
         if (attempt === current) {
             attempt = null
@@ -844,6 +887,7 @@ class ConnectionController(context: Context) {
         private val CAR_ADDRESS =
             InetAddress.getByAddress(CAR_IP.split('.').map { it.toInt().toByte() }.toByteArray()) as Inet4Address
 
+        private const val WIRED_PREFIX_LENGTH = 24
         private const val VPN_SESSION_NAME = "OpenHC"
         private const val TRUST_DIR = "trust"
 

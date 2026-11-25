@@ -19,10 +19,11 @@ val signingProperties: Properties? = (
     ?.takeIf { it.isNotBlank() }
     ?.let { path -> Properties().apply { file(path).inputStream().use { load(it) } } }
 
-// 标准包不变更包名；本机实测包和公开无身份预览包分别使用独立包名，避免互相覆盖。
+// OHiCar 本机发布、旧实测和公开预览各自沿用既有包名。
 val api17Profile = providers.gradleProperty("openhc.api17Profile").orElse("standard").get()
-require(api17Profile in setOf("standard", "local-test", "public-preview")) { "Unknown openhc.api17Profile: $api17Profile" }
+require(api17Profile in setOf("standard", "ohicar", "local-test", "public-preview")) { "Unknown openhc.api17Profile: $api17Profile" }
 val publicApi17Preview = api17Profile == "public-preview"
+val api17VersionCode = 40213
 
 // 连接参数（openhc-identity.json，格式见 docs/identity.example.json）：不进仓库，构建时从本机目录打进 assets。
 // 环境变量 OPENHC_IDENTITY_DIR 优先，其次 local.properties 的 openhc.identity.dir；都没有就不打包，装上后首页提示缺少。
@@ -52,6 +53,7 @@ android {
 
     defaultConfig {
         applicationId = when (api17Profile) {
+            "ohicar" -> "io.github.gcbond.ohicar"
             "local-test" -> "io.github.gcbond.openhc.api17test"
             "public-preview" -> "io.github.gcbond.openhc.api17public"
             else -> "io.github.gcbond.openhc"
@@ -61,15 +63,18 @@ android {
         // 这个分支是上游 0.2.7 的全套协议/音频能力 + 安卓 4.1～7.x 车机适配（minSdk 16）。
         // 主线（main）是 0.2.7-android6（minSdk 23，versionCode 307）。
         //
-        // 40210 是保留 Android 4 底座、含实车桌面恢复修复的发布快照；沿用 4xxxx 号段。
-        versionCode = 40210
+        versionCode = api17VersionCode
         versionName = when (api17Profile) {
-            "local-test" -> "0.2.7-android4-api17-ng-test-v40210"
-            "public-preview" -> "0.2.7-android4-api17-public-preview-v40210"
+            "ohicar" -> "0.2.7-android4-v$api17VersionCode"
+            "local-test" -> "0.2.7-android4-api17-ng-test-v$api17VersionCode"
+            "public-preview" -> "0.2.7-android4-api17-public-preview-v$api17VersionCode"
             else -> "0.2.7-android4"
         }
-        if (api17Profile == "local-test") resValue("string", "app_name", "OpenHC API17 Test")
-        if (publicApi17Preview) resValue("string", "app_name", "OpenHC API17 Preview")
+        when (api17Profile) {
+            "ohicar" -> resValue("string", "app_name", "OHiCar")
+            "local-test" -> resValue("string", "app_name", "OpenHC API17 Test")
+            "public-preview" -> resValue("string", "app_name", "OpenHC API17 Preview")
+        }
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }

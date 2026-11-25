@@ -1,13 +1,17 @@
-# API 17 有线免 VPN 实验
+# API 17 有线免 VPN
 
-基线：`v40210`。目标是在不创建 Android VPN 的情况下，通过应用内 lwIP 使用已验证的 USB NCM 链路。保留系统 USB 权限、HiCar 配对及有线身份，不更改系统路由或网络设置。不把现有的 VPN 确认当成可绕过的步骤。
+从 v40212 起，首次安装和未保存连接方式的旧版升级都默认用 lwIP。v40211 中保存过的开关选择会继续生效。设置入口是「设置 → 连接方式 → 有线免 VPN」，修改在下次有线连接时生效。
 
-## 第一步：独立 IPv4 数据面
+lwIP 在应用内处理有线 IPv4、TCP 和 UDP。系统仍负责授予 USB 设备权限。关闭「有线免 VPN」可改用系统 VPN。切换后停止当前连接，再拔插数据线。系统要求确认 VPN 时按车机提示操作。
 
-- 固定 lwIP `STABLE-2_2_1_RELEASE`、提交 `77dcd25a72509eb83f72b033d219b1d40cd8eb95`，只带所需核心和公开头文件。采用 `NO_SYS=1` 的 raw API，不引入系统网络线程、TUN 或 IPv6 代码路径。
-- `LwipIpv4Tunnel` 实现 `NcmDataPath` 使用的 `PacketTunnel` 契约：现有 USB/NCM/以太网/ARP 层留在原处，向内只交付本 USB 网段发给车机的 IPv4 单播包。使用有界出包队列，旧会话句柄不能关闭新会话。
-- 原生库为 Android API 16–17 的 32 位加载器保留 4 KiB ELF 布局。桌面包级测试 `python3 tools/test_lwip_ipv4.py` 使用合成 IPv4 帧验证 ICMP、UDP、TCP SYN-ACK、队列和关闭后重开，不访问外部网络。
+## 实现
 
-**本阶段不会改变实际投屏的 VPN 路径。** 下一步要将 `ReceiverSession` 的监听 / TCP / UDP 动作接到 lwIP，并把接口生命周期和有线启动流程串起来；只有实验通路实际完成后才提供开关。不把未接通的后端暴露成「免 VPN」选项。
+- lwIP 采用 `STABLE-2_2_1_RELEASE`（`77dcd25a72509eb83f72b033d219b1d40cd8eb95`），通过 `NO_SYS=1` 的 raw API 处理本地 USB 网段内的 IPv4。
+- `LwipIpv4Tunnel` 提供 `NcmDataPath` 的数据包接口和 `SocketRunner` 的套接字接口。两个有线方式共用 USB NCM、ARP 和 HiCar 会话。无线、系统 VPN 和桌面工具使用 `java.net` 后端。
+- 先启动应用内 IPv4 接口和控制监听，再发送 `carInfo`。会话结束后释放套接字和 IPv4 接口。旧车机的 32 位原生库按 4 KiB ELF 布局构建。
 
-实车验收：冷启动插线无 VPN 框、能连接并正常投屏、拔插继续免码回连。原有 TUN 路径作为回退保留。
+## 构建和验证
+
+本机 OHiCar 发布包使用 `./gradlew :app:assembleRelease -Popenhc.api17Profile=ohicar`。通过 `OPENHC_IDENTITY_DIR` 提供连接身份，通过 `OPENHC_SIGNING` 配置本机签名。覆盖已安装的 OHiCar 需要原签名。发布包需包含 Android 4.x 使用的 v1 签名。
+
+`python3 tools/test_lwip_ipv4.py` 使用合成报文验证 TCP 监听、拨号和双向数据、UDP、队列边界以及接口重开。v40211 的 lwIP 有线方式已获 Android 4.2.2 车机实测通过。v40212 调整默认值，实车升级后可直接复测冷启动插线和拔插回连。

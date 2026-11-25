@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.util.Log
 import io.github.gcbond.openhc.platform.net.EthernetEndpoint
 import io.github.gcbond.openhc.platform.net.NcmDataPath
+import io.github.gcbond.openhc.platform.net.LwipIpv4Tunnel
 import io.github.gcbond.openhc.platform.net.TunSpec
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.platform.net.VpnTunnel
@@ -33,14 +34,19 @@ import java.util.concurrent.atomic.AtomicReference
  * 线程：所有状态变化、广播、超时都在会话自己的工作线程上串行处理，回调也在这个线程上调用。
  * 同一进程里同时只能有一个会话（共用一个 VpnService）；前一个进入 [WiredState.Ended] 之后才能开下一个。
  *
- * 开始之前应用层要准备好：VPN 授权（[VpnConsent]）；清单里的 VpnService 由本模块的清单声明，合并后自动带上。
+ * 应用内 IPv4 路径借用已创建接口。使用系统 VPN 时须先有 VPN 授权，两种路径都要经过系统 USB 授权。
  */
 class WiredSession(
     context: Context,
     private val config: WiredSessionConfig,
     private val callback: Callback,
+    // 借用：创建监听与关闭 IPv4 接口由同一次协议会话负责。
+    private val localTunnel: LwipIpv4Tunnel? = null,
     private val diagnosticLog: ((String) -> Unit)? = null,
 ) {
+    init {
+        require(localTunnel == null || (localTunnel.address == config.carAddress && localTunnel.prefixLength == config.prefixLength))
+    }
 
     interface Callback {
         /** 状态变化。在会话工作线程上依次调用，不要做耗时操作；更新界面请自己切到主线程。 */
@@ -86,6 +92,7 @@ class WiredSession(
 
     /** 每次换阶段加一；延迟任务到点时核对，阶段变过就作废。 */
     private var phaseToken = 0
+    private var phaseStartedAtMs = 0L
 
     /** 当前关注的设备（设备节点路径，每次插入、每次重新枚举都会变）。 */
     private var target: String? = null
@@ -109,6 +116,16 @@ class WiredSession(
         h.post { begin() }
     }
 
+    /** 系统用 USB 接入事件打开应用时，正在等待的会话立即检查一次设备。 */
+    fun onUsbAttached() {
+        handler?.post {
+            when (phase) {
+                Phase.WAIT_PHONE, Phase.PERMISSION_PHONE, Phase.WAIT_NCM, Phase.PERMISSION_NCM -> scanDevices()
+                Phase.IDLE, Phase.CONNECTED, Phase.ENDED -> Unit
+            }
+        }
+    }
+
     /** 结束会话，立即返回；收尾完成后状态变为 [WiredState.Ended]。可在任意线程、重复调用。 */
     fun stop() {
         stopRequested = true
@@ -127,8 +144,9 @@ class WiredSession(
         if (!app.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)) {
             log("系统没有声明支持 USB 主机模式，照常尝试")
         }
-        // 先确认 VPN 授权再发 carInfo：手机每次插入只响应一次 carInfo，不能在建不了 TUN 的情况下把它用掉。
-        when (val consent = VpnConsent.check(app)) {
+        // 手机每次插入只响应一次 carInfo。系统 VPN 模式先检查授权，免 VPN 模式已提前准备本地 IPv4 接口。
+        if (localTunnel != null) log("使用应用内 lwIP IPv4，USB 授权流程不变")
+        if (localTunnel == null) when (val consent = VpnConsent.check(app)) {
             VpnConsent.Status.Granted -> Unit
             is VpnConsent.Status.NeedsUserConsent -> return end(WiredEndReason.VPN_CONSENT_REQUIRED)
             is VpnConsent.Status.Unavailable -> return end(WiredEndReason.VPN_UNAVAILABLE, consent.reason)
@@ -144,13 +162,11 @@ class WiredSession(
             }, phoneWaitMs)
         }
         scanDevices()
-        handler?.postDelayed(poll, POLL_INTERVAL_MS)
     }
 
-    /**
-     * 按当前设备列表推进。插拔广播之外每秒也查一次：有的车机系统不发插入广播，或者广播在注册之前就发过了。
-     */
+    /** 插拔事件和轮询都以当前设备列表为准，兼容车机漏发广播或接收器注册得太晚。 */
     private fun scanDevices() {
+        if (stopRequested) return
         val usb = usbManager ?: return
         val devices = try {
             usb.deviceList.values.toList()
@@ -167,24 +183,32 @@ class WiredSession(
                     else -> setState(WiredState.WaitingForPhone)
                 }
             }
-            Phase.PERMISSION_PHONE ->
-                if (devices.none { it.deviceName == target }) backToWaitPhone("授权前手机被拔掉")
             Phase.WAIT_NCM -> devices.firstOrNull {
                 it.deviceName !in staleNcm && UsbDescriber.phoneMode(it) == PhoneUsbMode.NCM
             }?.let { onNcmDevice(it) }
-            Phase.PERMISSION_NCM, Phase.CONNECTED ->
-                if (devices.none { it.deviceName == target }) {
-                    log("USB 网卡已不在系统设备列表（轮询，$phase）")
-                    end(WiredEndReason.PHONE_UNPLUGGED)
+            Phase.PERMISSION_PHONE, Phase.PERMISSION_NCM, Phase.CONNECTED -> {
+                val device = devices.firstOrNull { it.deviceName == target }
+                when {
+                    device != null -> {
+                        // 系统已授权时立即继续，也能补上漏收的授权结果。
+                        if (onGranted != null && hasPermission(usb, device)) permissionGranted(device)
+                    }
+                    phase == Phase.PERMISSION_PHONE -> backToWaitPhone("授权前手机被拔掉")
+                    else -> {
+                        log("USB 网卡已不在系统设备列表（$phase）")
+                        end(WiredEndReason.PHONE_UNPLUGGED)
+                    }
                 }
+            }
             Phase.IDLE, Phase.ENDED -> Unit
         }
     }
 
     private fun beginPhonePermission(device: UsbDevice) {
+        val waitMs = elapsedPhaseMs()
         target = device.deviceName
         enterPhase(Phase.PERMISSION_PHONE)
-        log("发现手机 ${UsbDescriber.summary(device)} ${device.deviceName}")
+        log("发现手机 ${UsbDescriber.summary(device)} ${device.deviceName}（等候设备 ${waitMs}ms）")
         awaitPermission(device, UsbStage.PHONE, config.timeouts.phonePermissionMs) { sendCarInfo(it) }
     }
 
@@ -199,6 +223,8 @@ class WiredSession(
 
     private fun sendCarInfo(device: UsbDevice) {
         val usb = usbManager ?: return
+        val sendStartedAtMs = SystemClock.elapsedRealtime()
+        val permissionMs = sendStartedAtMs - phaseStartedAtMs
         setState(WiredState.SendingCarInfo)
         staleNcm = ncmDeviceNames(usb)
         val expected = config.carInfo.size
@@ -214,8 +240,9 @@ class WiredSession(
         }
         if (result != expected) return end(WiredEndReason.CAR_INFO_FAILED, "控制传输返回 $result，应为 $expected")
         carInfoSent = true
-        log("carInfo 已发出（$result 字节），等手机切成 USB 网卡")
         enterPhase(Phase.WAIT_NCM)
+        val sendMs = phaseStartedAtMs - sendStartedAtMs
+        log("carInfo 已发出（$result 字节，手机 USB 授权 ${permissionMs}ms，发送 ${sendMs}ms），等手机切成 USB 网卡")
         setState(WiredState.WaitingForPhoneSwitch(slow = false))
         timeout(config.timeouts.phoneSwitchHintMs) { setState(WiredState.WaitingForPhoneSwitch(slow = true)) }
         timeout(config.timeouts.phoneSwitchMs) { end(WiredEndReason.PHONE_DID_NOT_SWITCH) }
@@ -223,13 +250,14 @@ class WiredSession(
     }
 
     private fun onNcmDevice(device: UsbDevice) {
+        val switchMs = elapsedPhaseMs()
         target = device.deviceName
         enterPhase(Phase.PERMISSION_NCM)
-        log("手机已切成 USB 网卡 ${UsbDescriber.summary(device)} ${device.deviceName}")
+        log("手机已切成 USB 网卡 ${UsbDescriber.summary(device)} ${device.deviceName}（从发出 carInfo 到发现网卡 ${switchMs}ms）")
         setState(WiredState.OpeningNetwork)
         awaitPermission(device, UsbStage.USB_NETWORK, config.timeouts.usbNetworkPermissionMs) { openNetwork(it) }
         // 趁用户看授权框（或系统自动授权）的工夫先把 TUN 建好；授权结果排在这之后处理。
-        ensureTunnel()
+        if (localTunnel == null) ensureTunnel()
     }
 
     private fun ensureTunnel(): Boolean {
@@ -259,7 +287,9 @@ class WiredSession(
 
     private fun openNetwork(device: UsbDevice) {
         val usb = usbManager ?: return
-        val tunnel = vpnTunnel ?: return
+        val tunnel = localTunnel ?: vpnTunnel?.tunnel ?: return
+        val openStartedAtMs = SystemClock.elapsedRealtime()
+        val permissionMs = openStartedAtMs - phaseStartedAtMs
         setState(WiredState.OpeningNetwork)
         val link = try {
             NcmUsbLink.open(usb, device, Build.VERSION.SDK_INT) { log(it) }
@@ -268,7 +298,7 @@ class WiredSession(
         }
         usbLink = link
         val endpoint = EthernetEndpoint(config.carAddress.address, config.carMac)
-        val path = NcmDataPath(link, tunnel.tunnel, endpoint, dataPathListener)
+        val path = NcmDataPath(link, tunnel, endpoint, dataPathListener)
         dataPath = path
         val network = WiredNetwork(config.carAddress, config.prefixLength, { endpoint.phoneAddress }, { path.stats() })
         try {
@@ -279,7 +309,8 @@ class WiredSession(
         if (stopRequested) return end(WiredEndReason.STOPPED)
         path.start()
         enterPhase(Phase.CONNECTED)
-        log("开始收发")
+        val openMs = phaseStartedAtMs - openStartedAtMs
+        log("开始收发（网卡授权及后端准备 ${permissionMs}ms，打开网卡 ${openMs}ms）")
         setState(WiredState.Connected(network))
         scheduleStatsLog()
     }
@@ -297,7 +328,7 @@ class WiredSession(
         val graceUntil = SystemClock.uptimeMillis() + config.timeouts.permissionGraceMs
         val check = object : Runnable {
             override fun run() {
-                if (phaseToken != token) return
+                if (stopRequested || phaseToken != token) return
                 if (hasPermission(usb, device)) return permissionGranted(device)
                 if (SystemClock.uptimeMillis() < graceUntil) {
                     handler?.postDelayed(this, GRACE_POLL_MS)
@@ -327,6 +358,7 @@ class WiredSession(
     }
 
     private fun permissionGranted(device: UsbDevice) {
+        if (stopRequested) return
         val next = onGranted ?: return
         onGranted = null
         next(device)
@@ -337,7 +369,7 @@ class WiredSession(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             // 注册时指定了工作线程的 Handler，这里就在工作线程上。
-            if (phase == Phase.ENDED) return
+            if (stopRequested || phase == Phase.ENDED) return
             val device = UsbCompat.deviceExtra(intent) ?: return
             when (intent.action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> scanDevices()
@@ -390,12 +422,22 @@ class WiredSession(
         }
     }
 
-    private val poll: Runnable = object : Runnable {
-        override fun run() {
-            if (phase == Phase.ENDED) return
-            scanDevices()
-            handler?.postDelayed(this, POLL_INTERVAL_MS)
+    private val poll = Runnable {
+        val token = phaseToken
+        scanDevices()
+        // 如果阶段已推进，enterPhase 已按新阶段安排了下一次扫描。
+        if (phaseToken == token) schedulePoll()
+    }
+
+    private fun schedulePoll() {
+        if (stopRequested) return
+        val delay = when (phase) {
+            Phase.WAIT_PHONE, Phase.WAIT_NCM ->
+                if (elapsedPhaseMs() < FAST_DISCOVERY_WINDOW_MS) FAST_DISCOVERY_POLL_MS else WAITING_POLL_MS
+            Phase.PERMISSION_PHONE, Phase.PERMISSION_NCM, Phase.CONNECTED -> PRESENCE_POLL_MS
+            Phase.IDLE, Phase.ENDED -> return
         }
+        handler?.postDelayed(poll, delay)
     }
 
     // ---------------------------------------------------------------- 收尾
@@ -432,12 +474,17 @@ class WiredSession(
     private fun enterPhase(next: Phase) {
         phase = next
         phaseToken++
+        phaseStartedAtMs = SystemClock.elapsedRealtime()
+        handler?.removeCallbacks(poll)
+        schedulePoll()
     }
+
+    private fun elapsedPhaseMs(): Long = SystemClock.elapsedRealtime() - phaseStartedAtMs
 
     /** 当前阶段内的延迟任务；阶段变了就不执行。 */
     private fun timeout(delayMs: Long, action: () -> Unit) {
         val token = phaseToken
-        handler?.postDelayed({ if (phaseToken == token && phase != Phase.ENDED) action() }, delayMs)
+        handler?.postDelayed({ if (!stopRequested && phaseToken == token && phase != Phase.ENDED) action() }, delayMs)
     }
 
     private fun setState(next: WiredState) {
@@ -512,7 +559,10 @@ class WiredSession(
 
     private companion object {
         const val TAG = "OpenHC-Wired"
-        const val POLL_INTERVAL_MS = 1000L
+        const val FAST_DISCOVERY_WINDOW_MS = 8_000L
+        const val FAST_DISCOVERY_POLL_MS = 150L
+        const val WAITING_POLL_MS = 500L
+        const val PRESENCE_POLL_MS = 1_000L
         const val GRACE_POLL_MS = 50L
         const val CAR_INFO_ATTEMPTS = 3
         const val CAR_INFO_RETRY_DELAY_MS = 300L

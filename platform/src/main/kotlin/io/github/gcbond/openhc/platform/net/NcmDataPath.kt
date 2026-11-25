@@ -26,7 +26,7 @@ interface NtbPort {
     fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean
 }
 
-/** TUN 那一头：一次读写一个 IP 包。 */
+/** 会话网络那一头（系统 TUN 或应用内 IPv4）：一次读写一个 IP 包。 */
 interface PacketTunnel {
     /**
      * 阻塞读一个包到 `buffer[offset, offset + maxLength)`，返回长度（>0）；
@@ -43,8 +43,8 @@ interface PacketTunnel {
 
 /**
  * USB 网卡数据面的两个搬运线程：
- * - 收：bulk-IN 读 NTB → 拆出以太网帧 → [EthernetEndpoint]（ARP 当场应答，IPv4 写进 TUN）；
- * - 发：TUN 读 IPv4 包 → 补以太网头 → 组 NTB → bulk-OUT。
+ * - 收：bulk-IN 读 NTB → 拆出以太网帧 → [EthernetEndpoint]（ARP 当场应答，IPv4 交给会话网络）；
+ * - 发：从会话网络读 IPv4 包 → 补以太网头 → 组 NTB → bulk-OUT。
  *
  * 本类不拥有也不关闭 [port] 和 [tunnel]。[stop] 等两个线程都退出后才返回，调用方之后再关资源，
  * 保证关的时候没有线程还在用它们（老系统上 USB 连接的关闭与传输并发不安全，文件描述符关早了还可能被复用）。
@@ -61,7 +61,7 @@ class NcmDataPath(
         /** USB 读持续出错（设备没了、权限被收回等）。 */
         USB_LINK_LOST,
 
-        /** TUN 被关闭（VPN 被撤销、被别的 VPN 顶掉等）。 */
+        /** 会话网络已关闭（例如系统 VPN 被撤销，或应用内 IPv4 会话已结束）。 */
         TUNNEL_CLOSED,
 
         /** 搬运线程遇到意外异常（程序缺陷）。 */

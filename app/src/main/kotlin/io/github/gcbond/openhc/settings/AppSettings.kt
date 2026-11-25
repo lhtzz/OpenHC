@@ -85,6 +85,11 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_USB_ATTACH_ACCEPTED, false)
         set(value) = prefs.edit { putBoolean(KEY_USB_ATTACH_ACCEPTED, value) }
 
+    /** 未选择过时默认用 lwIP，保留用户保存的选择。下次有线会话生效。 */
+    var wiredLwipEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WIRED_LWIP, true)
+        set(value) = prefs.edit { putBoolean(KEY_WIRED_LWIP, value) }
+
     /**
      * 「全屏显示」：开时尝试隐藏系统栏，画面避开可检测到的系统栏；关时保留顶栏和底栏。
      * 声明给手机的尺寸随设置变化，下次连接生效。
@@ -106,6 +111,7 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         const val KEY_WIRED_LOCAL_BT = "wired_local_address"
         private val wiredAddressLock = Any()
         const val KEY_USB_ATTACH_ACCEPTED = "usb_attach_accepted"
+        const val KEY_WIRED_LWIP = "wired_lwip_enabled"
         const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
         const val KEY_FULL_SCREEN = "full_screen"
     }

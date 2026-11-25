@@ -2,6 +2,7 @@ package io.github.gcbond.openhc.core.session
 
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -11,6 +12,7 @@ import java.net.Socket
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -69,8 +71,11 @@ class SocketRunnerTest {
     private val runners = ArrayList<SocketRunner>()
     private val events: MutableList<SessionEvent> = Collections.synchronizedList(ArrayList())
 
-    private fun runner(session: SessionLogic, options: SocketRunner.Options = SocketRunner.Options(threadName = prefix)) =
-        SocketRunner(session, { events += it }, options).also {
+    private fun runner(
+        session: SessionLogic,
+        options: SocketRunner.Options = SocketRunner.Options(threadName = prefix),
+        sockets: SessionSockets = SystemSessionSockets,
+    ) = SocketRunner(session, { events += it }, options, sockets).also {
             runners += it
             it.start()
         }
@@ -145,6 +150,62 @@ class SocketRunnerTest {
         assertEquals(setOf(prefix), session.threads, "会话的方法都在协议线程上调用")
         assertTrue(events.first() is SessionEvent.ControlListening)
         assertTrue(events.last() is SessionEvent.Ended)
+    }
+
+    @Test
+    fun usesInjectedTransportAndStillFiltersWrongLocalAddress() {
+        val correct = "192.168.66.150"
+        class Stream(override val localHost: String) : SessionSockets.Tcp {
+            override val remoteHost = "192.168.66.151"
+            val closed = AtomicBoolean(false)
+            val written = Box<String>()
+            private var first = true
+            override fun connect(host: String, port: Int, timeoutMillis: Int) = error("accepted stream")
+            override fun read(buffer: ByteArray): Int {
+                if (!first) return -1
+                first = false
+                "ping".bytes().copyInto(buffer)
+                return 4
+            }
+            override fun write(bytes: ByteArray) = written.set(bytes.text())
+            override fun close() { closed.set(true) }
+        }
+        val denied = Stream("192.168.66.99")
+        val allowed = Stream(correct)
+        val listenerClosed = CountDownLatch(1)
+        val accepted = AtomicInteger()
+        val sockets = object : SessionSockets {
+            override fun tcp(): SessionSockets.Tcp = error("unexpected TCP dial")
+            override fun udp(localHost: String, localPort: Int, remoteHost: String?, remotePort: Int): SessionSockets.Udp =
+                error("unexpected UDP")
+            override fun listen(host: String, port: Int, backlog: Int): SessionSockets.Listener {
+                assertEquals("in-process", host) // Not an OS bind address: the injected backend must handle it.
+                return object : SessionSockets.Listener {
+                    override val localPort = 41327
+                    override fun accept(): SessionSockets.Tcp = when (accepted.getAndIncrement()) {
+                        0 -> denied
+                        1 -> allowed
+                        else -> {
+                            assertTrue(listenerClosed.await(5, TimeUnit.SECONDS))
+                            throw IOException("listener closed")
+                        }
+                    }
+                    override fun close() { listenerClosed.countDown() }
+                }
+            }
+        }
+        val session = ScriptedSession()
+        session.onStart = { listOf(SessionAction.Listen(1, SessionChannel.CONTROL, "in-process", 0, 2, correct)) }
+        session.onListen = { _, port -> assertEquals(41327, port); emptyList() }
+        session.onBytes = { id, data -> listOf(SessionAction.Write(id, data)) }
+        session.onEof = { id -> session.end(SessionAction.Close(id), SessionAction.Close(1)) }
+        val runner = runner(session, sockets = sockets)
+        assertEquals("ping", allowed.written.get())
+        assertTrue(runner.awaitTermination(5_000))
+        assertNull(runner.failure)
+        assertTrue(denied.closed.get() && allowed.closed.get())
+        assertEquals(0L, listenerClosed.count)
+        assertEquals(listOf("start", "listening 1", "accepted 2 192.168.66.151", "data 2", "closed 2"), session.calls)
     }
 
     @Test

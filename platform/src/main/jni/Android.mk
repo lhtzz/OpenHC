@@ -21,7 +21,7 @@ include $(LOCAL_PATH)/lwip-ipv4/sources.mk
 include $(CLEAR_VARS)
 LOCAL_MODULE := openhc_lwip_ipv4
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/lwip-ipv4 $(LOCAL_PATH)/thirdparty/lwip/src/include
-LOCAL_SRC_FILES := lwip-ipv4/ipv4_tunnel.c lwip-ipv4/jni.c $(addprefix thirdparty/lwip/,$(OPENHC_LWIP_SOURCES))
+LOCAL_SRC_FILES := lwip-ipv4/ipv4_tunnel.c lwip-ipv4/session_sockets.c lwip-ipv4/jni.c $(addprefix thirdparty/lwip/,$(OPENHC_LWIP_SOURCES))
 LOCAL_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -fvisibility=hidden
 LOCAL_SYSTEM_SHARED_LIBRARIES := libc
 LOCAL_LDFLAGS := -Wl,--as-needed

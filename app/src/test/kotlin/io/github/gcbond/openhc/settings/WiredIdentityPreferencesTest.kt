@@ -68,6 +68,25 @@ class WiredIdentityPreferencesTest {
         assertEquals(BluetoothSource.MANUAL, restarted.wiredBluetoothChoice(null).source)
     }
 
+    @Test
+    fun wiredNetworkDefaultsToLwipAndKeepsAnExplicitVpnSelectionAcrossUpgrade() {
+        val file = PreferenceFile()
+        assertTrue(AppSettings(file.open()).wiredLwipEnabled)
+
+        // 旧版已有有线身份，尚未写过网络方式。
+        AppSettings(file.open()).apply { manualBluetoothAddress = manual }
+        val upgraded = AppSettings(file.open())
+        assertTrue(upgraded.wiredLwipEnabled)
+        assertEquals(manual, upgraded.wiredBluetoothChoice(null).address)
+
+        upgraded.wiredLwipEnabled = false
+        val reopened = AppSettings(file.open())
+        assertFalse(reopened.wiredLwipEnabled)
+        assertEquals(manual, reopened.wiredBluetoothChoice(null).address)
+        reopened.wiredLwipEnabled = true
+        assertTrue(AppSettings(file.open()).wiredLwipEnabled)
+    }
+
     /** 模拟写盘失败时先更新内存的 SharedPreferences 语义。每次 open 从磁盘副本重新读取。 */
     private class PreferenceFile {
         private val disk = mutableMapOf<String, Any?>()

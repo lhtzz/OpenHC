@@ -452,6 +452,11 @@ class MainActivity : Activity() {
     private fun continueStart() {
         val kind = pendingStart ?: return
         if (vpnConfirmationInFlight) return
+        if (settings.wiredLwipEnabled) {
+            pendingStart = null
+            dispatch(kind)
+            return
+        }
         when (val consent = VpnConsent.check(this)) {
             VpnConsent.Status.Granted -> {
                 pendingStart = null

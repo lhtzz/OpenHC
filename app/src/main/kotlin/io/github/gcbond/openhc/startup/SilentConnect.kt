@@ -9,6 +9,7 @@ import android.util.Log
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.OpenHcApp
 import io.github.gcbond.openhc.platform.net.VpnConsent
+import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.platform.wifi.LegacyHotspot
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.wireless.WirelessNetworkPlan
@@ -41,7 +42,7 @@ internal class SilentBootWatch(
             silent = true,
             waitForCable = BootStart.waitForCable(app),
             identityLoaded = IdentityLoader.load(app) is IdentityLoader.Result.Loaded,
-            vpnGranted = VpnConsent.isGranted(app),
+            vpnGranted = wiredConsentReady(),
             wirelessPermissionsGranted = BootStart.wirelessPermissionsGranted(app),
             hotspotSupported = WirelessNetworkPlan.hotspotSupported(
                 Build.VERSION.SDK_INT, WirelessPreferences(app).carHotspot, LegacyHotspot::available,
@@ -55,6 +56,8 @@ internal class SilentBootWatch(
         startedAt = SystemClock.elapsedRealtime()
         handler.postDelayed(::check, SilentConnectPolicy.POLL_MS)
     }
+
+    private fun wiredConsentReady(): Boolean = AppSettings(app).wiredLwipEnabled || VpnConsent.isGranted(app)
 
     /** 和界面上点「开始」一样的顺序：无线在等回连的话先让出，再开始有线。 */
     private fun startWired() {
@@ -70,7 +73,7 @@ internal class SilentBootWatch(
             SilentCheck.PENDING -> handler.postDelayed(::check, SilentConnectPolicy.POLL_MS)
             SilentCheck.OPEN_UI -> openUi("后台等待没建立起来（${snapshotText()}）")
             SilentCheck.WIRED_INSTEAD -> {
-                route = SilentConnectPolicy.wiredRoute(VpnConsent.isGranted(app))
+                route = SilentConnectPolicy.wiredRoute(wiredConsentReady())
                 if (route.opensUi) return openUi("用不了无线，改等插线也缺前提（$route）")
                 Log.i(BootStart.TAG, "开机静默连接：这台车机用不了无线，改在后台等插线")
                 startWired()

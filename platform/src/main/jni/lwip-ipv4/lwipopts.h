@@ -30,6 +30,10 @@
 #define TCP_MSS                    1460
 #define TCP_WND                    (8 * TCP_MSS)
 #define TCP_SND_BUF                (8 * TCP_MSS)
-#define MEMP_NUM_TCP_SEG             48
+#define MEMP_NUM_TCP_SEG             96
+#define MEMP_NUM_TCP_PCB             20
+#define MEMP_NUM_TCP_PCB_LISTEN      12
+#define MEMP_NUM_UDP_PCB             12
+#define TCP_LISTEN_BACKLOG            1
 
 #endif

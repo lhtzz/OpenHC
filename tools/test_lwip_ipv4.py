@@ -24,7 +24,8 @@ def main():
         subprocess.run(
             shlex.split(os.environ.get("CC", "cc"))
             + ["-std=c11", "-D_POSIX_C_SOURCE=200809L", "-I", str(PORT), "-I", str(LWIP / "src/include")]
-            + [str(PORT / "ipv4_tunnel.c"), str(ROOT / "platform/src/test/native/lwip_ipv4_smoke.c")]
+            + [str(PORT / "ipv4_tunnel.c"), str(PORT / "session_sockets.c"),
+               str(ROOT / "platform/src/test/native/lwip_ipv4_smoke.c")]
             + [str(path) for path in sources]
             + ["-o", str(binary)],
             check=True,
