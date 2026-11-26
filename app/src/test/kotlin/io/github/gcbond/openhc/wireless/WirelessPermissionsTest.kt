@@ -18,6 +18,17 @@ import kotlin.test.assertTrue
 class WirelessPermissionsTest {
 
     @Test
+    fun usbBluetoothDoesNotRequestSystemBluetoothPermissions() {
+        assertTrue(WirelessPermissions.required(17, systemBluetooth = false).isEmpty())
+        assertEquals(listOf(FINE_LOCATION), WirelessPermissions.required(31, systemBluetooth = false))
+        assertEquals(
+            listOf(NEARBY_WIFI_DEVICES, POST_NOTIFICATIONS),
+            WirelessPermissions.toRequest(33, askNotifications = true, advertise = true, systemBluetooth = false),
+        )
+        assertNull(WirelessPermissions.afterRequest(33, { it == NEARBY_WIFI_DEVICES }, systemBluetooth = false) { false })
+    }
+
+    @Test
     fun requiredPermissionsByVersion() {
         // 安卓 6.0～7.1：开热点走旧的 setWifiApEnabled，要「修改系统设置」而不是位置权限。
         for (sdk in listOf(23, 24, 25)) assertEquals(listOf(WRITE_SETTINGS), WirelessPermissions.required(sdk), "安卓 $sdk")

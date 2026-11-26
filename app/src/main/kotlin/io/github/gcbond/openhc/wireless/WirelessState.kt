@@ -125,7 +125,7 @@ sealed class WirelessNotice {
         override fun toString() = "WiredOnly"
     }
 
-    data class TrustStoreCorrupt(val reason: String) : WirelessNotice()
+    data class TrustStoreCorrupt(val reason: String, val usbBluetooth: Boolean = false) : WirelessNotice()
 
     data class TrustStoreUnavailable(val reason: String) : WirelessNotice()
 
@@ -150,8 +150,8 @@ sealed class WirelessSignal {
         val bluetoothSource: BluetoothSource? = null,
     ) : WirelessSignal()
 
-    /** 开始不了（条件不满足），回到空闲。 */
-    data class Blocked(val notice: WirelessNotice) : WirelessSignal()
+    /** 开始不了，或蓝牙后端切换时清除上次的提示，回到空闲。 */
+    data class Blocked(val notice: WirelessNotice?) : WirelessSignal()
 
     object StopRequested : WirelessSignal()
 

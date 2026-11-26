@@ -11,6 +11,9 @@ enum class BluetoothSource {
     /** 用户在设置里手填。 */
     MANUAL,
 
+    /** 通过 HCI Read BD_ADDR 从 USB 蓝牙棒读取。 */
+    USB_ADAPTER,
+
     /** 只作为 OpenHC 的有线身份，绝不用于无线广播、RFCOMM 或蓝牙配对。 */
     WIRED_LOCAL,
 

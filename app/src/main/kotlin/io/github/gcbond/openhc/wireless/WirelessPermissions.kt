@@ -35,9 +35,9 @@ object WirelessPermissions {
      * 必须有的运行时权限。安卓 8.0 以下走旧接口开热点，不要位置权限（那是本地热点才有的要求），
      * 换成 [WRITE_SETTINGS]（安卓 6.0 起才要，它只能去系统设置页授权，见 [needsWriteSettings]）。
      */
-    fun required(sdkInt: Int): List<String> {
+    fun required(sdkInt: Int, systemBluetooth: Boolean = true): List<String> {
         val list = ArrayList<String>(2)
-        if (sdkInt >= S) list += BLUETOOTH_CONNECT
+        if (systemBluetooth && sdkInt >= S) list += BLUETOOTH_CONNECT
         when {
             sdkInt >= TIRAMISU -> list += NEARBY_WIFI_DEVICES
             sdkInt >= O -> list += FINE_LOCATION
@@ -47,7 +47,8 @@ object WirelessPermissions {
     }
 
     /** 还缺的必须权限。 */
-    fun missing(sdkInt: Int, granted: (String) -> Boolean): List<String> = required(sdkInt).filterNot(granted)
+    fun missing(sdkInt: Int, systemBluetooth: Boolean = true, granted: (String) -> Boolean): List<String> =
+        required(sdkInt, systemBluetooth).filterNot(granted)
 
     /** 安卓 6～7.1 用旧接口开热点要「修改系统设置」：它不在运行时弹窗里，只能拉起系统设置页让用户打开。 */
     fun needsWriteSettings(sdkInt: Int): Boolean = sdkInt in M until O
@@ -60,10 +61,15 @@ object WirelessPermissions {
      * [advertise] 为 true（开着无线自动回连）时再加上广播权限。
      * [WRITE_SETTINGS] 不在里面：它不走运行时弹窗，由界面单独拉起系统设置页。
      */
-    fun toRequest(sdkInt: Int, askNotifications: Boolean, advertise: Boolean = false): List<String> {
-        val list = ArrayList(required(sdkInt).filterNot { it == WRITE_SETTINGS })
+    fun toRequest(
+        sdkInt: Int,
+        askNotifications: Boolean,
+        advertise: Boolean = false,
+        systemBluetooth: Boolean = true,
+    ): List<String> {
+        val list = ArrayList(required(sdkInt, systemBluetooth).filterNot { it == WRITE_SETTINGS })
         if (sdkInt in S until TIRAMISU) list += COARSE_LOCATION
-        if (advertise) list += advertise(sdkInt)
+        if (systemBluetooth && advertise) list += advertise(sdkInt)
         if (askNotifications && sdkInt >= TIRAMISU) list += POST_NOTIFICATIONS
         return list
     }
@@ -72,12 +78,16 @@ object WirelessPermissions {
      * 申请之后的结论：都有了返回 null；还缺就返回要提示的问题。[canAskAgain] 是系统的「是否该解释原因」：
      * 刚被拒绝之后它还是 false，说明用户选了不再询问（或被策略禁止），只能去系统设置里开。
      */
+    fun afterRequest(sdkInt: Int, granted: (String) -> Boolean, canAskAgain: (String) -> Boolean): WirelessNotice.PermissionsDenied? =
+        afterRequest(sdkInt, granted, systemBluetooth = true, canAskAgain)
+
     fun afterRequest(
         sdkInt: Int,
         granted: (String) -> Boolean,
+        systemBluetooth: Boolean,
         canAskAgain: (String) -> Boolean,
     ): WirelessNotice.PermissionsDenied? {
-        val missing = missing(sdkInt, granted)
+        val missing = missing(sdkInt, systemBluetooth, granted)
         if (missing.isEmpty()) return null
         return WirelessNotice.PermissionsDenied(
             missing = missing,

@@ -23,7 +23,7 @@ val signingProperties: Properties? = (
 val api17Profile = providers.gradleProperty("openhc.api17Profile").orElse("standard").get()
 require(api17Profile in setOf("standard", "ohicar", "local-test", "public-preview")) { "Unknown openhc.api17Profile: $api17Profile" }
 val publicApi17Preview = api17Profile == "public-preview"
-val api17VersionCode = 40213
+val api17VersionCode = 40214
 
 // 连接参数（openhc-identity.json，格式见 docs/identity.example.json）：不进仓库，构建时从本机目录打进 assets。
 // 环境变量 OPENHC_IDENTITY_DIR 优先，其次 local.properties 的 openhc.identity.dir；都没有就不打包，装上后首页提示缺少。

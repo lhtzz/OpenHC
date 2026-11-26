@@ -23,6 +23,7 @@
 
 | 来源 | 版本 | 许可 | 移植到 |
 |---|---|---|---|
+| DiPlay-API17（USB 蓝牙栈源自 DiPlay-Legacy-Nissan） | `wireless-v0.1.104`，提交 `90f31f093519765689c7b2d3dc8a62f7e9df37d7` | GPL-3.0，见 [LICENSE](../LICENSE) | `platform` 的 `bluetooth/usb`：HCI、L2CAP、RFCOMM、SDP 适配；来源和修改见 [USB 蓝牙无线连接](ANDROID4-USB-BLUETOOTH.md) |
 | OpenHarmony security_device_auth（deviceauth_lite） | OpenHarmony-v4.0-Release，提交 d7f9169 | Apache-2.0，原文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt) | `core/auth`：`HcError.kt`、`KotlinAccessoryAuthenticator.kt`、`hichain/HiChainMessages.kt`、`hichain/KeyAgreement.kt`（改写为 Kotlin，文件头保留原版权与许可声明并注明改动） |
 
 以后移植宽松许可的代码时，在上表登记来源、版本、许可，并在移植后的文件头保留原版权与许可声明、注明改动。

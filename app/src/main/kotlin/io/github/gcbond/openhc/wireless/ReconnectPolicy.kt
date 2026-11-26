@@ -14,6 +14,9 @@ enum class AutoHold {
     /** 「蓝牙连上自动连接」关着。 */
     DISABLED,
 
+    /** USB 蓝牙当前通过页面手动扫码。 */
+    USB_MANUAL,
+
     /** 用户点了停止：这次蓝牙连接里不再自动连，手机蓝牙重新连上车机时再连。 */
     PAUSED_BY_USER,
 

@@ -28,6 +28,13 @@ class WirelessPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_CONNECT_ON_BLUETOOTH, true)
         set(value) = prefs.edit { putBoolean(KEY_CONNECT_ON_BLUETOOTH, value) }
 
+    /** 手动无线扫码时使用已获 USB 授权的蓝牙棒。 */
+    var usbBluetooth: Boolean
+        get() = prefs.getBoolean(KEY_USB_BLUETOOTH, false)
+        set(value) = prefs.edit { putBoolean(KEY_USB_BLUETOOTH, value) }
+
+    val systemBluetoothAutoConnect: Boolean get() = connectOnBluetooth && !usbBluetooth
+
     /**
      * 无线方式选「车机自带热点」（试验，默认关）：车主先在车机设置里打开车机自带的热点，OpenHC 不开本地热点，
      * 用车主填的热点名、密码和频段（[carHotspotSettings]）。安卓 4.x～7.x 上反射开热点成功率低，走这条路最稳。
@@ -118,6 +125,7 @@ class WirelessPreferences(context: Context) {
         private const val FILE = "openhc-wireless"
         private const val KEY_WIRED_ONLY = "wired_only"
         private const val KEY_CONNECT_ON_BLUETOOTH = "connect_on_bluetooth"
+        private const val KEY_USB_BLUETOOTH = "usb_bluetooth"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
         private const val KEY_KNOWN_PHONES = "known_phones"
 

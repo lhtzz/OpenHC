@@ -305,6 +305,17 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
+        rows += switchRow(
+            context = context,
+            title = context.getString(R.string.settings_usb_bluetooth),
+            description = context.getString(R.string.settings_usb_bluetooth_hint),
+            checked = wirelessPrefs.usbBluetooth,
+        ) { value ->
+            wirelessPrefs.usbBluetooth = value
+            (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.wireless?.onUsbBluetoothChanged()
+            rebuild()
+        }
+
         // 车机蓝牙地址。
         rows += bluetoothAddressRow(settings, systemBluetoothAddress, onReadCandidates, rebuild)
 
@@ -466,6 +477,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         val source = when (current.source) {
             BluetoothSource.SYSTEM_PROPERTY -> context.getString(R.string.settings_bt_current_property, address ?: "")
             BluetoothSource.MANUAL -> context.getString(R.string.settings_bt_current_manual, address ?: "")
+            BluetoothSource.USB_ADAPTER -> context.getString(R.string.wireless_address_used_usb, address ?: "")
             BluetoothSource.WIRED_LOCAL -> context.getString(R.string.settings_bt_current_wired_local, address ?: "")
             BluetoothSource.UNAVAILABLE -> context.getString(R.string.settings_bt_current_unavailable)
         }

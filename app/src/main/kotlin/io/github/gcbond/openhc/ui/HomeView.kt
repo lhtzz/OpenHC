@@ -235,16 +235,18 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 rowDescription(
                     context,
                     context.getString(
-                        if (state.bluetoothSource == io.github.gcbond.openhc.connection.BluetoothSource.MANUAL) {
-                            R.string.wireless_address_used_manual
-                        } else {
-                            R.string.wireless_address_used_system
+                        when (state.bluetoothSource) {
+                            io.github.gcbond.openhc.connection.BluetoothSource.MANUAL -> R.string.wireless_address_used_manual
+                            io.github.gcbond.openhc.connection.BluetoothSource.USB_ADAPTER -> R.string.wireless_address_used_usb
+                            else -> R.string.wireless_address_used_system
                         },
                         address,
                     ),
                 ),
             )
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_address_check_hint)))
+            if (state.bluetoothSource != io.github.gcbond.openhc.connection.BluetoothSource.USB_ADAPTER) {
+                inner.addView(rowDescription(context, context.getString(R.string.wireless_address_check_hint)))
+            }
         }
         state.notice?.let {
             inner.addView(rowDescription(context, wirelessNoticeText(context, it), warn = true))
@@ -481,7 +483,8 @@ internal class HomeView(context: Context) : ScrollView(context) {
             context.getString(R.string.home_mode_wired_only)
         } else {
             val parts = mutableListOf(context.getString(R.string.home_mode_both))
-            if (prefs.connectOnBluetooth) parts += context.getString(R.string.home_mode_connect_on_bt)
+            if (prefs.usbBluetooth) parts += context.getString(R.string.settings_usb_bluetooth)
+            if (prefs.systemBluetoothAutoConnect) parts += context.getString(R.string.home_mode_connect_on_bt)
             parts.joinToString(" · ")
         }
         val text = context.getString(R.string.home_version, BuildConfig.VERSION_NAME) + "\n" +

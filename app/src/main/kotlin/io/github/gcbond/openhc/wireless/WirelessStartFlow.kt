@@ -43,12 +43,13 @@ internal class WirelessStartFlow(
             openWriteSettings()
             return
         }
-        val missing = WirelessPermissions.missing(sdk, ::granted)
+        val systemBluetooth = !wirelessPrefs.usbBluetooth
+        val missing = WirelessPermissions.missing(sdk, systemBluetooth, ::granted)
         // 通知权限只问一次（和有线共用这个记号），拒绝了也照常连接。
         val askNotifications = sdk >= Build.VERSION_CODES.TIRAMISU && !settings.notificationPermissionAsked &&
             !granted(WirelessPermissions.POST_NOTIFICATIONS)
         // 广播权限被拒过也照样再问（系统拒绝两次后自己就不再弹框）：没有它就不能自动回连。
-        val askAdvertise = wirelessPrefs.autoReconnect && WirelessPermissions.advertise(sdk).any { !granted(it) }
+        val askAdvertise = systemBluetooth && wirelessPrefs.autoReconnect && WirelessPermissions.advertise(sdk).any { !granted(it) }
         if (missing.isEmpty() && !askNotifications && !askAdvertise) {
             controller().start()
             return
@@ -58,7 +59,7 @@ internal class WirelessStartFlow(
             (if (askAdvertise) WirelessPermissions.advertise(sdk) else emptyList()) +
                 (if (askNotifications) listOf(WirelessPermissions.POST_NOTIFICATIONS) else emptyList())
         } else {
-            WirelessPermissions.toRequest(sdk, askNotifications, askAdvertise)
+            WirelessPermissions.toRequest(sdk, askNotifications, askAdvertise, systemBluetooth)
         }
         Log.i(TAG, "申请权限：${request.joinToString()}")
         try {
@@ -71,7 +72,9 @@ internal class WirelessStartFlow(
 
     /** 由 [Activity.onRequestPermissionsResult] 转进来。 */
     fun onPermissionResult() {
-        val denied = WirelessPermissions.afterRequest(Build.VERSION.SDK_INT, ::granted) {
+        val denied = WirelessPermissions.afterRequest(
+            Build.VERSION.SDK_INT, ::granted, systemBluetooth = !WirelessPreferences(activity).usbBluetooth,
+        ) {
             io.github.gcbond.openhc.compat.Compat.shouldShowRationale(activity, it)
         }
         if (denied == null) {

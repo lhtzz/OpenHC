@@ -15,6 +15,7 @@ internal class WiredIdentitySnapshot(
         val source = when (bluetoothSource) {
             BluetoothSource.SYSTEM_PROPERTY -> "系统读取"
             BluetoothSource.MANUAL -> "手动设置"
+            BluetoothSource.USB_ADAPTER -> "USB 蓝牙棒"
             BluetoothSource.WIRED_LOCAL -> "应用内保存的有线专用地址"
             BluetoothSource.UNAVAILABLE -> "未取得（固定退化值）"
         }

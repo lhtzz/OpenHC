@@ -83,7 +83,7 @@ internal object BootStart {
     fun wirelessPermissionsGranted(context: Context): Boolean {
         val sdk = Build.VERSION.SDK_INT
         val granted = { permission: String -> WirelessPermissionCheck.granted(context, permission) }
-        return WirelessPermissions.missing(sdk, granted).isEmpty() && WirelessPermissions.advertise(sdk).all(granted)
+        return WirelessPermissions.missing(sdk, granted = granted).isEmpty() && WirelessPermissions.advertise(sdk).all(granted)
     }
 
     /** 开机打开界面以后要不要进入等插线，见 [BootStartPolicy.waitForCable]。 */
@@ -96,7 +96,7 @@ internal object BootStart {
     /** 开机后无线要不要自动连手机（只看设置）。 */
     fun wirelessWanted(context: Context): Boolean {
         val wireless = WirelessPreferences(context)
-        return BootStartPolicy.wirelessWanted(wireless.wiredOnly, wireless.connectOnBluetooth)
+        return BootStartPolicy.wirelessWanted(wireless.wiredOnly, wireless.systemBluetoothAutoConnect)
     }
 
     /** 车机上插着能走有线的华为 / 荣耀手机（普通状态，或开着 USB 调试、等用户关掉）。 */

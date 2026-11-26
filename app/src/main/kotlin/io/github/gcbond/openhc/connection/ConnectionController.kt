@@ -167,15 +167,25 @@ class ConnectionController(context: Context) {
     }
 
     /** 首页「停止」：本次连接按顺序收尾，不再自动重连。 */
-    fun stop() = post {
+    fun stop() = post { stopCurrent() }
+
+    /** Give a manual wireless start the idle cable slot only while no phone is on USB. */
+    internal fun pauseForUsbBluetooth(decision: (Boolean) -> Unit) = post {
+        val idle = attempt?.tearingDown == false &&
+            state.value.phase in setOf(Phase.PREPARING, Phase.WAITING_FOR_PHONE) && !phonePresent()
+        decision(idle)
+        if (idle) stopCurrent()
+    }
+
+    private fun stopCurrent() {
         connectionWanted = false
         val current = attempt
         apply(ConnectionSignal.StopRequested)
         if (current == null) {
             releaseForeground()
-            return@post
+            return
         }
-        Log.i(TAG, "用户停止第 ${current.id} 次连接")
+        Log.i(TAG, "停止第 ${current.id} 次有线连接")
         current.causes.onUserStop()
         teardown(current)
     }
