@@ -58,24 +58,40 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
-/**
- * 设置页：画面、方向盘按键、连接方式、启动、声音（实验）、诊断。
- *
- * android4-support 分支：从 Compose 改成原生 View。结构与原版一致：
- * 顶栏「设置」+ 生效说明 + 「返回」；宽屏两列（左：画面、方向盘按键；右：连接方式、启动、声音、诊断），窄屏一列。
- * 每次 [render] 重建整页 —— 设置项都是即时生效的，重建最简单可靠。
- */
-internal class SettingsView(context: Context) : ScrollView(context) {
+/** 宽屏左侧固定分类目录、右侧滚动选中内容；窄屏滚动全部分组。所有设置沿用原保存与连接逻辑。 */
+internal class SettingsView(context: Context) : LinearLayout(context) {
 
-    private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private var onBackAction: () -> Unit = {}
-    private var renderFn: (() -> Unit)? = null
+    private enum class Category(val title: Int, val glyph: MenuGlyph) {
+        PICTURE(R.string.settings_group_picture, MenuGlyph.PICTURE),
+        CONNECTION(R.string.settings_group_connection, MenuGlyph.WIFI),
+        STARTUP(R.string.settings_boot_title, MenuGlyph.POWER),
+        AUDIO(R.string.settings_audio, MenuGlyph.AUDIO),
+        KEYS(R.string.settings_media_keys, MenuGlyph.KEYS),
+        DIAGNOSTICS(R.string.settings_group_diagnostic, MenuGlyph.DOCUMENT),
+    }
+
+    private class Inputs(
+        val settings: AppSettings,
+        val systemBluetoothAddress: String?,
+        val onReadCandidates: () -> List<BluetoothAddressCandidate>,
+        val onBack: () -> Unit,
+    )
+
+    private var inputs: Inputs? = null
+    private var selected = Category.PICTURE
+    private var lastLayout: MenuLayout? = null
+    private var mountedCategory: Category? = null
+    private var contentScroll: ScrollView? = null
+    private var directoryScroll: ScrollView? = null
+    // null 键记录窄屏整页；宽屏每一类记自己的滚动位置。等新内容布局完才还原。
+    private val positions = mutableMapOf<Category?, Int>()
+    private var directoryPosition = 0
+    private var restoreScroll = false
     private var pendingLePairing = false
 
     init {
+        orientation = VERTICAL
         setBackgroundColor(Palette.Background)
-        isFillViewport = true
-        addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     fun render(
@@ -83,86 +99,125 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         systemBluetoothAddress: String?,
         onReadCandidates: () -> List<BluetoothAddressCandidate>,
         onBack: () -> Unit,
+        refresh: Boolean = false,
     ) {
-        onBackAction = onBack
-        val wide = resources.displayMetrics.widthPixels >= context.dp(760f)
-        val compact = resources.displayMetrics.heightPixels < context.dp(Dimens.CompactHeight)
-        val side = context.dp(if (resources.displayMetrics.widthPixels >= context.dp(Dimens.WIDE_PAGE_MIN)) Dimens.PageSide else Dimens.PageSideNarrow)
+        val previous = inputs
+        inputs = Inputs(settings, systemBluetoothAddress, onReadCandidates, onBack)
+        // 当前页仍在显示时，后台连接状态变化不应打断编辑或把列表滚回顶部。
+        if (refresh || parent == null || previous == null || previous.settings !== settings ||
+            previous.systemBluetoothAddress != systemBluetoothAddress
+        ) rebuild()
+    }
 
-        // 重画用同一个入口：设置项改完调 rebuild() 刷新界面。
-        val rebuild = {
-            render(settings, systemBluetoothAddress, onReadCandidates, onBack)
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // 软键盘通常只改变高度，不应因此重建正在填写的控件。
+        if (w > 0 && h > 0 && (w != oldw || oldh == 0)) post {
+            val actual = menuLayout()
+            val previous = lastLayout
+            if (previous == null || actual.side != previous.side || actual.settingsRail != previous.settingsRail ||
+                actual.compact != previous.compact
+            ) rebuild()
         }
-        renderFn = rebuild
+    }
 
-        root.removeAllViews()
-        root.setPadding(side, 0, side, 0)
-        root.addView(topBar())
-
-        val left = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        if (restoreScroll) {
+            restoreScroll = false
+            directoryScroll?.scrollTo(0, directoryPosition)
+            contentScroll?.scrollTo(0, positions[mountedCategory] ?: 0)
         }
-        left.addView(pictureGroup(settings, rebuild, compact))
-        left.addView(spacer(if (compact) 12 else 20))
-        left.addView(mediaKeyGroup(rebuild))
-
-        val right = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        right.addView(connectionGroup(settings, systemBluetoothAddress, onReadCandidates, rebuild, compact))
-        right.addView(spacer(if (compact) 12 else 20))
-        right.addView(bootGroup(settings, rebuild, compact))
-        right.addView(spacer(if (compact) 12 else 20))
-        right.addView(audioGroup(rebuild, compact))
-        right.addView(spacer(if (compact) 12 else 20))
-        right.addView(diagnosticGroup())
-
-        if (wide) {
-            val columns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            columns.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            columns.addView(spacer(16, horizontal = true))
-            columns.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            root.addView(columns)
-        } else {
-            root.addView(left)
-            root.addView(spacer(12))
-            root.addView(right)
-        }
-
-        root.addView(footer(compact), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(12f)
-            bottomMargin = context.dp(16f)
-        })
     }
 
     private fun rebuild() {
-        renderFn?.invoke()
-    }
-
-    private fun topBar(): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val input = inputs ?: return
+        val layout = menuLayout()
+        lastLayout = layout
+        if (!restoreScroll) {
+            contentScroll?.let { positions[mountedCategory] = it.scrollY }
+            directoryScroll?.let { directoryPosition = it.scrollY }
         }
-        row.addView(topBarButton(context, context.getString(R.string.action_back)) { onBackAction() })
-        row.addView(pageTitle(context, context.getString(R.string.settings_title)).apply {
-            setPadding(context.dp(12f), paddingTop, paddingRight, paddingBottom)
-        })
-        row.addView(
-            context.textView(context.getString(R.string.settings_apply_hint), sizeSp = 12f, color = Palette.Muted),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = context.dp(16f)
-            },
-        )
-        return row
-    }
+        mountedCategory = selected.takeIf { layout.settingsRail }
+        val side = context.dp(layout.side)
+        setPadding(side, context.dp(if (layout.compact) 8f else 16f), side, 0)
+        removeAllViews()
+        addBlock(topBar(layout))
+        if (!layout.settingsRail) addBlock(applyHint(), top = 8f)
 
-    private fun spacer(heightDp: Int, horizontal: Boolean = false): View = View(context).apply {
-        layoutParams = if (horizontal) {
-            LinearLayout.LayoutParams(context.dp(heightDp.toFloat()), 1)
+        val categories = mountedCategory?.let { listOf(it) } ?: Category.entries
+        val content = context.column().apply {
+            for ((index, category) in categories.withIndex()) {
+                addBlock(categoryCard(category, input, layout.compact), top = if (index == 0) 0f else layout.gap)
+            }
+            addBlock(footer(layout.compact), top = layout.gap, bottom = 14f)
+        }
+        val details = panel(content).also { contentScroll = it }
+        val body = if (layout.settingsRail) {
+            val menu = context.column().apply {
+                for (category in Category.entries) addBlock(navItem(category), bottom = 4f)
+            }
+            val rail = panel(menu).also { directoryScroll = it }
+            LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                addView(rail, LayoutParams(context.dp(layout.railWidth), ViewGroup.LayoutParams.MATCH_PARENT))
+                addView(details, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { leftMargin = context.dp(layout.gap) })
+            }
         } else {
-            LinearLayout.LayoutParams(1, context.dp(heightDp.toFloat()))
+            directoryScroll = null
+            details
         }
+        addView(body, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = context.dp(layout.gap) })
+        restoreScroll = true
+    }
+
+    private fun panel(content: View): ScrollView = ScrollView(context).apply {
+        addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun topBar(layout: MenuLayout): View = context.row().apply {
+        addView(topBarButton(context, context.getString(R.string.action_back), MenuGlyph.BACK) { inputs?.onBack?.invoke() })
+        addView(pageTitle(context, context.getString(R.string.settings_title), layout.compact),
+            LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = context.dp(12f) },
+        )
+        if (layout.settingsRail) {
+            addView(applyHint().apply { gravity = Gravity.END }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = context.dp(16f)
+            })
+        }
+    }
+
+    private fun applyHint(): TextView = context.textView(context.getString(R.string.settings_apply_hint), sizeSp = 12f, color = Palette.Muted)
+
+    private fun navItem(category: Category): View = context.row().apply {
+        val current = category == selected
+        isSelected = current
+        isFocusable = true
+        minimumHeight = context.dp(48f)
+        setPadding(context.dp(12f), context.dp(8f), context.dp(10f), context.dp(8f))
+        background = context.controlBackground(if (current) Palette.NavSelected else Palette.Background, 14f)
+        addView(GlyphView(context, category.glyph, if (current) Palette.Accent else Palette.Muted), LayoutParams(context.dp(22f), context.dp(22f)))
+        addView(context.textView(context.getString(category.title), sizeSp = 15f, color = if (current) Palette.Text else Palette.Body, bold = current),
+            LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = context.dp(10f) },
+        )
+        setOnClickListener {
+            if (selected != category) {
+                selected = category
+                rebuild()
+            }
+        }
+    }
+
+    private fun categoryCard(category: Category, input: Inputs, compact: Boolean): View {
+        val rows = when (category) {
+            Category.PICTURE -> pictureRows(input.settings, ::rebuild)
+            Category.CONNECTION -> connectionRows(input.settings, input.systemBluetoothAddress, input.onReadCandidates, ::rebuild)
+            Category.STARTUP -> bootRows(input.settings, ::rebuild)
+            Category.AUDIO -> audioRows(::rebuild)
+            Category.KEYS -> mediaKeyRows(::rebuild)
+            Category.DIAGNOSTICS -> diagnosticRows()
+        }
+        return settingsGroup(context, context.getString(category.title), category.glyph, rows, compact)
     }
 
     private fun footer(compact: Boolean): View =
@@ -174,7 +229,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     // ---------- 画面 ----------
 
-    private fun pictureGroup(settings: AppSettings, rebuild: () -> Unit, compact: Boolean): View {
+    private fun pictureRows(settings: AppSettings, rebuild: () -> Unit): List<View> {
         val rows = mutableListOf<View>()
 
         // 帧率：自动 + 固定几档。
@@ -228,7 +283,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        return settingsGroup(context, context.getString(R.string.settings_group_picture), rows)
+        return rows
     }
 
     private fun clarityShort(clarity: VideoClarity): Int = when (clarity) {
@@ -269,7 +324,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     // ---------- 方向盘按键 ----------
 
-    private fun mediaKeyGroup(rebuild: () -> Unit): View {
+    private fun mediaKeyRows(rebuild: () -> Unit): List<View> {
         val prefs = MediaKeyPreferences(context)
         val row = switchRow(
             context = context,
@@ -280,18 +335,17 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             prefs.enabled = it
             rebuild()
         }
-        return settingsGroup(context, context.getString(R.string.settings_media_keys), listOf(row))
+        return listOf(row)
     }
 
     // ---------- 连接方式 ----------
 
-    private fun connectionGroup(
+    private fun connectionRows(
         settings: AppSettings,
         systemBluetoothAddress: String?,
         onReadCandidates: () -> List<BluetoothAddressCandidate>,
         rebuild: () -> Unit,
-        compact: Boolean,
-    ): View {
+    ): List<View> {
         val wirelessPrefs = WirelessPreferences(context)
         val rows = mutableListOf<View>()
 
@@ -367,7 +421,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         // 用「车机自带热点」。
         rows += carHotspotRow(wirelessPrefs, rebuild)
 
-        return settingsGroup(context, context.getString(R.string.settings_group_connection), rows)
+        return rows
     }
 
     /**
@@ -592,7 +646,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     // ---------- 启动 ----------
 
-    private fun bootGroup(settings: AppSettings, rebuild: () -> Unit, compact: Boolean): View {
+    private fun bootRows(settings: AppSettings, rebuild: () -> Unit): List<View> {
         val rows = mutableListOf<View>()
 
         val enabled = BootStart.isEnabled(context)
@@ -678,7 +732,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rows += rowDescription(context, lastBootText(record))
         }
 
-        return settingsGroup(context, context.getString(R.string.settings_boot_title), rows)
+        return rows
     }
 
     private fun lastBootText(record: BootRecord): String {
@@ -722,7 +776,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     // ---------- 声音（实验） ----------
 
-    private fun audioGroup(rebuild: () -> Unit, compact: Boolean): View {
+    private fun audioRows(rebuild: () -> Unit): List<View> {
         val prefs = AudioPreferences(context)
         val rows = mutableListOf<View>()
 
@@ -785,7 +839,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             }
         }
 
-        return settingsGroup(context, context.getString(R.string.settings_audio), rows)
+        return rows
     }
 
     private fun fallbackText(record: PcmPhoneRecord): String {
@@ -882,7 +936,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     // ---------- 诊断 ----------
 
-    private fun diagnosticGroup(): View {
+    private fun diagnosticRows(): List<View> {
         val view = settingsRow(
             context,
             context.getString(R.string.settings_log_open),
@@ -922,11 +976,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context.getString(R.string.settings_bluetooth_test_summary),
             actionButton(context, context.getString(R.string.settings_bluetooth_test)) { runBluetoothTest() },
         )
-        return settingsGroup(
-            context,
-            context.getString(R.string.settings_group_diagnostic),
-            listOf(view, clear, export, share, bluetooth),
-        )
+        return listOf(view, clear, export, share, bluetooth)
     }
 
     /**

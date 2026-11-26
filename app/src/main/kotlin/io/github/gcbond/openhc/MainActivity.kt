@@ -228,6 +228,7 @@ class MainActivity : Activity() {
                 onRetryNow = { controller.retryNow() },
                 onGrantVpn = { requestStart(StartKind.START) },
                 onResetTrustStore = { controller.resetTrustStoreAndStart() },
+                phonePlugged = { BootStart.phonePlugged(this) },
             ),
             wirelessActions = WirelessActions(
                 onStart = { wirelessStart.start() },
@@ -284,7 +285,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showSettings() {
+    private fun showSettings(refresh: Boolean = false) {
         val view = settingsView ?: SettingsView(this).also { settingsView = it }
         view.render(
             settings = settings,
@@ -292,6 +293,7 @@ class MainActivity : Activity() {
             // 「自动读取」按钮：用户手动触发，把所有来源的候选值都列出来让车主挑。
             onReadCandidates = { DeviceInfo.bluetoothAddressCandidates(this) },
             onBack = ::closeSettings,
+            refresh = refresh,
         )
         setContent(view)
     }
@@ -394,6 +396,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (screen == Screen.SETTINGS) showSettings(refresh = true)
         // 手机点「车机」图标暂停投屏时要回车机桌面，只在界面在前台时处理（见 CarHome）。
         io.github.gcbond.openhc.connection.CarHome.attach(this)
         wireless.onAppForeground()

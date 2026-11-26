@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 首页：左栏无线、右栏有线、左下页脚 -->
-    <string name="home_wireless_header">无线连接 · %1$s</string>
-    <string name="home_wireless_off_title">已关闭（只用数据线连接）</string>
-    <string name="home_wireless_off_note">无线已关闭（只用数据线连接）\n请插数据线连接。\n要用无线，在右上角「设置」里关掉「只用数据线连接」。</string>
+    <!-- 首页连接卡片、页脚 -->
+    <string name="home_connect_title">连接手机</string>
+    <string name="home_wireless_title">无线连接</string>
     <string name="home_wired_title">有线连接</string>
+    <string name="home_way_scan_title">无线扫码</string>
+    <string name="home_way_scan">点「开始连接」，用手机扫描车机上的二维码。</string>
+    <string name="home_way_cable">用数据线把手机插到车机 USB 口，自动连接。</string>
+    <string name="home_connect_scan">开始连接</string>
+    <string name="home_connect_wired">开始有线连接</string>
+    <string name="home_connect_plugged">连接已插入的手机</string>
+    <string name="home_qr_description">HiCar 配对二维码</string>
     <string name="home_pin_description">连接码 %1$s</string>
     <string name="home_mode">当前模式：%1$s</string>
     <string name="home_mode_both">无线 + 有线</string>

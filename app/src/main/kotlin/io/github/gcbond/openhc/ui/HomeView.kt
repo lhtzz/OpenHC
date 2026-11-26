@@ -1,20 +1,27 @@
 package io.github.gcbond.openhc.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.R
+import io.github.gcbond.openhc.connection.BluetoothSource
 import io.github.gcbond.openhc.connection.ConnectionUiState
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.Step
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.wireless.AutoHold
+import io.github.gcbond.openhc.wireless.WirelessNotice
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
 
@@ -25,9 +32,9 @@ internal class HomeActions(
     val onRetryNow: () -> Unit,
     val onGrantVpn: () -> Unit,
     val onResetTrustStore: () -> Unit,
+    val phonePlugged: () -> Boolean,
 )
 
-/** 首页左栏「无线连接」上的操作。 */
 internal class WirelessActions(
     val onStart: () -> Unit,
     val onStop: () -> Unit,
@@ -38,18 +45,20 @@ internal class WirelessActions(
     val onResetTrustStore: () -> Unit,
 )
 
-/** 二维码外面补的白边占边长的比例（约 2 个模块）。 */
-private const val QR_EXTRA_QUIET = 0.04f
-
 /**
- * 首页：左上「设置」、右上应用名；左栏无线（二维码、连接码），右栏有线（状态、提示、配对时的连接码）。
- *
- * android4-support 分支：改成普通 View 树。宽屏（[Dimens.WIDE_PAGE_MIN] 以上）排两栏，窄屏排一列整页滚动。
- * 每次状态变化都由 [HomeView.render] 重画整页 —— 状态是小对象、页面也不复杂，重建比做增量更新省事且不易出错。
+ * 一张卡片展示当前连接。空闲时给出两种连法；进行中只画对应的状态和操作。
+ * 矮屏可滚动，宽屏的说明/二维码横排。协议、权限和插线优先级仍由原控制器负责。
  */
 internal class HomeView(context: Context) : ScrollView(context) {
+    private val root = context.column()
+    private val prefs = WirelessPreferences(context)
+    private var draw: ((MenuLayout) -> Unit)? = null
+    private var lastLayout: MenuLayout? = null
+    private var shownCard: HomeCard? = null
+    private var qrCache: CachedQr? = null
 
-    private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private data class CachedQr(val value: String, val size: Int, val bitmap: Bitmap)
+    private data class Action(val label: Int, val primary: Boolean = false, val enabled: Boolean = true, val run: () -> Unit)
 
     init {
         setBackgroundColor(Palette.Background)
@@ -66,436 +75,326 @@ internal class HomeView(context: Context) : ScrollView(context) {
         onShowProjection: () -> Unit,
         onOpenSettings: () -> Unit,
     ) {
-        val prefs = WirelessPreferences(context)
-        val identityLoaded = identity is IdentityLoader.Result.Loaded
-        // 设置是在设置页里改的，回到首页时重新读，拿到的都是新值。
-        val wirelessOff = prefs.wiredOnly && !wireless.active
-        val wide = resources.displayMetrics.widthPixels >= context.dp(Dimens.WIDE_PAGE_MIN)
-        val compact = resources.displayMetrics.heightPixels < context.dp(Dimens.CompactHeight)
-        val side = context.dp(if (wide) Dimens.PageSide else Dimens.PageSideNarrow)
+        draw = { layout -> renderPage(layout, wired, wireless, identity, actions, wirelessActions, onShowProjection, onOpenSettings) }
+        drawPage(menuLayout())
+    }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) post {
+            val layout = menuLayout()
+            if (width > 0 && height > 0 && layout != lastLayout) drawPage(layout)
+        }
+    }
+
+    private fun drawPage(layout: MenuLayout) {
+        lastLayout = layout
+        draw?.invoke(layout)
+    }
+
+    private fun renderPage(
+        layout: MenuLayout,
+        wired: ConnectionUiState,
+        wireless: WirelessUiState,
+        identity: IdentityLoader.Result,
+        actions: HomeActions,
+        wirelessActions: WirelessActions,
+        onShowProjection: () -> Unit,
+        onOpenSettings: () -> Unit,
+    ) {
+        val loaded = identity is IdentityLoader.Result.Loaded
+        val wiredOnly = prefs.wiredOnly
+        val card = HomeCardPolicy.select(wired.phase, wireless.phase, wireless.qrCode != null, prefs.usbBluetooth)
+        if (card != shownCard) scrollTo(0, 0)
+        shownCard = card
+        if (card != HomeCard.SCAN) qrCache = null
+
+        val side = context.dp(layout.side)
+        root.setPadding(side, context.dp(if (layout.compact) 8f else 16f), side, context.dp(10f))
         root.removeAllViews()
-        root.setPadding(side, 0, side, 0)
-
-        root.addView(topBar(onOpenSettings))
-        identityNotice(identity)?.let { root.addView(it) }
-
-        val wirelessCard = wirelessCard(wireless, identityLoaded, wirelessOff, wirelessActions, compact)
-        val wiredCard = wiredCard(wired, identityLoaded, actions, onShowProjection, compact)
-
-        if (wide) {
-            val columns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            columns.addView(
-                wirelessCard,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f),
-            )
-            columns.addView(View(context), LinearLayout.LayoutParams(context.dp(24f), 1))
-            columns.addView(
-                wiredCard,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-            )
-            root.addView(columns, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
-            })
-        } else {
-            root.addView(wirelessCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
-            })
-            root.addView(wiredCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(12f)
-            })
+        root.addBlock(topBar(layout, onOpenSettings))
+        identityNotice(identity)?.let { root.addBlock(it, top = layout.gap) }
+        val content = when (card) {
+            HomeCard.IDLE -> idleContent(wired, wireless, loaded, wiredOnly, actions, wirelessActions, layout)
+            HomeCard.WIRED -> wiredContent(wired, wireless, loaded, actions, wirelessActions, onShowProjection, layout)
+            HomeCard.WIRELESS -> wirelessContent(wireless, wirelessActions, layout)
+            HomeCard.SCAN -> scanContent(wireless, checkNotNull(wireless.qrCode), wirelessActions, layout)
         }
+        root.addBlock(cardBox(context, content, layout.cardPadding), top = layout.gap, weight = 1f)
+        root.addBlock(footer(layout), top = if (layout.compact) 8f else 12f)
+    }
 
-        root.addView(footer(prefs, compact), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(12f)
-            bottomMargin = context.dp(16f)
+    private fun topBar(layout: MenuLayout, onOpenSettings: () -> Unit): View = context.row().apply {
+        addView(topBarButton(context, context.getString(R.string.action_settings), MenuGlyph.GEAR, onOpenSettings))
+        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(glyphTile(MenuGlyph.PICTURE, 30f, 18f), LinearLayout.LayoutParams(context.dp(30f), context.dp(30f)).apply {
+            leftMargin = context.dp(8f)
+            rightMargin = context.dp(8f)
         })
+        addView(pageTitle(context, context.getString(R.string.app_name), layout.compact))
     }
 
-    /** 顶栏：「设置」和设置页的「返回」在同一侧。 */
-    private fun topBar(onOpenSettings: () -> Unit): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        row.addView(topBarButton(context, context.getString(R.string.action_settings), onOpenSettings))
-        row.addView(pageTitle(context, context.getString(R.string.app_name)).apply {
-            gravity = Gravity.END
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        return row
-    }
-
-    /** 缺连接参数时的提示卡片：醒目的提醒色底，正常时不显示。 */
-    private fun identityNotice(identity: IdentityLoader.Result): View? {
-        val text = when (identity) {
-            IdentityLoader.Result.Missing -> context.getString(R.string.home_identity_missing)
-            is IdentityLoader.Result.Invalid -> context.getString(R.string.home_identity_invalid, identity.reason)
-            is IdentityLoader.Result.Loaded -> return null
-        }
-        val inner = context.column()
-        inner.addView(context.textView(context.getString(R.string.home_identity_title), sizeSp = 16f, color = Palette.Warn, bold = true))
-        inner.addView(
-            context.textView(text, sizeSp = 13f, color = Palette.Text).apply {
-                setPadding(0, context.dp(4f), 0, 0)
-            },
+    private fun identityNotice(identity: IdentityLoader.Result): View? = when (identity) {
+        IdentityLoader.Result.Missing -> banner(context.getString(R.string.home_identity_missing), context.getString(R.string.home_identity_title))
+        is IdentityLoader.Result.Invalid -> banner(
+            context.getString(R.string.home_identity_invalid, identity.reason), context.getString(R.string.home_identity_title),
         )
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            background = context.roundedBackground(0x29FFB74D, 10f)
-            setPadding(context.dp(12f), context.dp(10f), context.dp(12f), context.dp(10f))
-            addView(inner)
-        }.also {
-            it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
-            }
-        }
+        is IdentityLoader.Result.Loaded -> null
     }
 
-    /** 左栏「无线连接」。 */
-    private fun wirelessCard(
-        state: WirelessUiState,
+    private fun banner(text: String, title: String? = null): View = context.column().apply {
+        background = context.roundedBackground(Palette.WarnBackground, 12f, Palette.WarnBorder)
+        setPadding(context.dp(12f), context.dp(9f), context.dp(12f), context.dp(9f))
+        title?.let { addBlock(context.textView(it, sizeSp = 15f, color = Palette.Warn, bold = true), bottom = 4f) }
+        addBlock(context.textView(text, sizeSp = 13f, color = Palette.Body))
+    }
+
+    private fun idleContent(
+        wired: ConnectionUiState,
+        wireless: WirelessUiState,
         identityLoaded: Boolean,
-        wirelessOff: Boolean,
-        actions: WirelessActions,
-        compact: Boolean,
-    ): View {
-        val qr = state.qrCode.takeIf { state.phase == WirelessPhase.WAITING_FOR_SCAN }
-        val problem = !wirelessOff && state.notice != null
-        val status = if (wirelessOff) context.getString(R.string.home_wireless_off_title) else wirelessPhaseTitle(context, state)
-
-        val inner = context.column()
-        inner.addView(
-            context.textView(
-                context.getString(R.string.home_wireless_header, status),
-                sizeSp = if (compact) 12f else 14f,
-                color = if (problem) Palette.Warn else Palette.Muted,
-            ),
-        )
-        inner.addView(View(context), LinearLayout.LayoutParams(1, context.dp(6f)))
-
-        if (qr != null) {
-            scanContent(inner, state, qr, actions, compact)
-        } else {
-            statusContent(inner, state, identityLoaded, wirelessOff, actions, compact)
-        }
-        return cardBox(context, inner)
-    }
-
-    /** 等扫码：说明、二维码、连接码、地址提示、底部状态和「停止」。 */
-    private fun scanContent(
-        inner: LinearLayout,
-        state: WirelessUiState,
-        qr: String,
-        actions: WirelessActions,
-        compact: Boolean,
-    ) {
-        inner.addView(rowDescription(context, wirelessHint(context, state)))
-
-        val qrHolder = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, context.dp(8f), 0, context.dp(8f))
-        }
-        // 二维码按卡片宽度算，最大 260dp。
-        val screenWidth = resources.displayMetrics.widthPixels
-        val side = context.dp(if (screenWidth >= context.dp(Dimens.WIDE_PAGE_MIN)) Dimens.PageSide else Dimens.PageSideNarrow)
-        val available = if (screenWidth >= context.dp(Dimens.WIDE_PAGE_MIN)) {
-            ((screenWidth - side * 2 - context.dp(24f)) * 0.615f).toInt()
-        } else {
-            screenWidth - side * 2 - context.dp(32f)
-        }
-        val qrPx = minOf(available, context.dp(QrPinLayout.MAX_QR)).coerceAtLeast(context.dp(QrPinLayout.FLOOR_QR))
-        val bitmap = QrCodes.bitmap(qr, qrPx)
-        qrHolder.addView(ImageView(context).apply {
-            setImageBitmap(bitmap)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(android.graphics.Color.WHITE)
-            // 老车机屏幕小，不做平滑，模块边缘保持锐利。
-            (drawable as? android.graphics.drawable.BitmapDrawable)?.paint?.isFilterBitmap = false
-        }, LinearLayout.LayoutParams(qrPx, qrPx).apply {
-            setPadding(0, 0, 0, 0)
-        })
-
-        state.pinCode?.let { pin ->
-            val (box, gap) = QrPinLayout.pinRow(
-                qrPx / resources.displayMetrics.density,
-                pin.length,
-                if (compact) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
+        wiredOnly: Boolean,
+        actions: HomeActions,
+        wirelessActions: WirelessActions,
+        layout: MenuLayout,
+    ): View = context.column().apply {
+        addBlock(heading(context.getString(R.string.home_connect_title), layout), bottom = layout.gap)
+        addBlock(connectionWays(wiredOnly, layout))
+        // 单卡片沿用手动有线入口：有些旧车机没把插线事件送给界面，仍可以先点按钮再插线。
+        val phonePlugged = actions.phonePlugged()
+        val cablePrimary = wiredOnly || phonePlugged
+        val cable = when (wired.notice) {
+            Notice.VpnConsentRequired -> Action(R.string.action_grant_vpn, cablePrimary, run = actions.onGrantVpn)
+            is Notice.TrustStoreCorrupt -> Action(R.string.action_reset_trust, cablePrimary, run = actions.onResetTrustStore)
+            else -> Action(
+                if (phonePlugged) R.string.home_connect_plugged else R.string.home_connect_wired,
+                cablePrimary, identityLoaded, actions.onStart,
             )
-            if (box > 0f) {
-                qrHolder.addView(View(context), LinearLayout.LayoutParams(1, context.dp(12f)))
-                qrHolder.addView(pinBoxes(context, pin, box, gap))
+        }
+        val wirelessActionsList = if (wiredOnly) emptyList() else wirelessIdleActions(wireless, identityLoaded, wirelessActions, !cablePrimary)
+        val buttons = if (cablePrimary) listOf(cable) + wirelessActionsList else wirelessActionsList + cable
+        addBlock(actionBar(buttons, layout.cardWidth), top = layout.gap)
+
+        wired.notice?.takeUnless { it is Notice.IdentityMissing || it is Notice.IdentityInvalid }?.let {
+            addBlock(banner(noticeText(context, it)), top = 8f)
+        }
+        if (!wiredOnly) {
+            addBlock(body(networkLine(wireless), center = true, small = true), top = 8f)
+            wireless.notice?.takeUnless { it is WirelessNotice.IdentityMissing || it is WirelessNotice.IdentityInvalid }?.let {
+                addBlock(banner(wirelessNoticeText(context, it)), top = 8f)
+            }
+            wireless.autoHold?.takeUnless { it == AutoHold.IDENTITY_MISSING }?.let { hold ->
+                wirelessAutoHoldText(context, hold)?.let { addBlock(body(it, center = true, small = true), top = 8f) }
             }
         }
-        inner.addView(qrHolder)
-
-        if (state.addressMismatch) {
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_warning_manual_address), warn = true))
-        }
-        state.bluetoothAddress?.let { address ->
-            inner.addView(
-                rowDescription(
-                    context,
-                    context.getString(
-                        when (state.bluetoothSource) {
-                            io.github.gcbond.openhc.connection.BluetoothSource.MANUAL -> R.string.wireless_address_used_manual
-                            io.github.gcbond.openhc.connection.BluetoothSource.USB_ADAPTER -> R.string.wireless_address_used_usb
-                            else -> R.string.wireless_address_used_system
-                        },
-                        address,
-                    ),
-                ),
-            )
-            if (state.bluetoothSource != io.github.gcbond.openhc.connection.BluetoothSource.USB_ADAPTER) {
-                inner.addView(rowDescription(context, context.getString(R.string.wireless_address_check_hint)))
-            }
-        }
-        state.notice?.let {
-            inner.addView(rowDescription(context, wirelessNoticeText(context, it), warn = true))
-        }
-
-        // 底部一行：左边无线方式和广播情况，右边「停止」。
-        val bottom = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val info = listOfNotNull(
-            networkLine(state),
-            state.beacon?.let { wirelessBeaconText(context, it) },
-        ).joinToString("\n")
-        bottom.addView(context.textView(info, sizeSp = 12f, color = Palette.Muted), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        bottom.addView(
-            pillButton(context, context.getString(R.string.action_stop), primary = false, enabled = state.phase != WirelessPhase.STOPPING, onClick = actions.onStop),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = context.dp(12f)
-            },
-        )
-        inner.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(8f)
-        })
     }
 
-    /** 没有二维码时：居中说明、连接码、提示和按钮。 */
-    private fun statusContent(
-        inner: LinearLayout,
-        state: WirelessUiState,
-        identityLoaded: Boolean,
-        wirelessOff: Boolean,
-        actions: WirelessActions,
-        compact: Boolean,
-    ) {
-        val message = if (wirelessOff) {
-            context.getString(R.string.home_wireless_off_note)
-        } else {
-            wirelessHint(context, state)
-        }
-        inner.addView(
-            context.textView(message, sizeSp = if (compact) 17f else 20f).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, context.dp(16f), 0, 0)
-            },
-        )
-        if (state.phase == WirelessPhase.IDLE && !wirelessOff) {
-            inner.addView(
-                rowDescription(context, context.getString(R.string.wireless_tagline)).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                },
-            )
-        }
-        if (!wirelessOff) {
-            inner.addView(rowDescription(context, networkLine(state)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
+    private fun connectionWays(wiredOnly: Boolean, layout: MenuLayout): View {
+        val cable = wayTile(MenuGlyph.CABLE, R.string.home_wired_title, R.string.home_way_cable, layout)
+        if (wiredOnly) return cable
+        val wifi = wayTile(MenuGlyph.WIFI, R.string.home_way_scan_title, R.string.home_way_scan, layout)
+        return if (layout.homeColumns) context.row().apply {
+            gravity = Gravity.TOP
+            addView(wifi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(cable, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = context.dp(layout.gap)
             })
+        } else context.column().apply {
+            addBlock(wifi)
+            addBlock(cable, top = 8f)
         }
-        state.pinCode?.let { pin ->
-            val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density) - 64f
-            val (box, gap) = QrPinLayout.pinRow(
-                widthDp,
-                pin.length,
-                if (compact) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
-            )
-            if (box > 0f) {
-                inner.addView(pinBoxes(context, pin, box, gap), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = context.dp(16f)
-                })
-            }
-        }
-        if (state.addressMismatch && state.phase != WirelessPhase.IDLE) {
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_warning_manual_address), warn = true))
-        }
-        state.notice?.takeUnless { wirelessOff && it == io.github.gcbond.openhc.wireless.WirelessNotice.WiredOnly }?.let {
-            inner.addView(rowDescription(context, wirelessNoticeText(context, it), warn = true))
-        }
-        if (state.phase == WirelessPhase.IDLE && !wirelessOff) {
-            state.autoHold?.let { hold ->
-                wirelessAutoHoldText(context, hold)?.let { inner.addView(rowDescription(context, it)) }
-            }
-        }
-        state.beacon?.let { wirelessBeaconText(context, it) }?.let { inner.addView(rowDescription(context, it)) }
-
-        inner.addView(
-            wirelessButtons(state, identityLoaded, wirelessOff, actions),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(16f)
-                bottomMargin = context.dp(8f)
-            },
-        )
     }
 
-    private fun wirelessButtons(
-        state: WirelessUiState,
-        identityLoaded: Boolean,
-        wirelessOff: Boolean,
-        actions: WirelessActions,
-    ): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        fun add(text: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-            row.addView(
-                pillButton(context, text, primary = primary, enabled = enabled, onClick = onClick),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (row.childCount > 0) leftMargin = context.dp(12f)
-                },
-            )
-        }
-        if (state.phase != WirelessPhase.IDLE) {
-            if (state.phase == WirelessPhase.PROJECTING) {
-                add(context.getString(R.string.action_show_projection), primary = true, onClick = actions.onShowProjection)
-            }
-            add(
-                context.getString(R.string.action_stop),
-                primary = false,
-                enabled = state.phase != WirelessPhase.STOPPING,
-                onClick = actions.onStop,
-            )
-            return row
-        }
-        if (wirelessOff) {
-            add(context.getString(R.string.wireless_action_open_settings), primary = true, onClick = actions.onOpenSettings)
-            return row
-        }
-        val start = context.getString(R.string.wireless_action_start)
-        when (val notice = state.notice) {
-            is io.github.gcbond.openhc.wireless.WirelessNotice.PermissionsDenied -> if (notice.permanently) {
-                add(context.getString(R.string.wireless_action_app_settings), primary = true, onClick = actions.onOpenAppSettings)
-                add(start, primary = false, onClick = actions.onStart)
-            } else {
-                add(context.getString(R.string.wireless_action_grant), primary = true, onClick = actions.onStart)
-            }
-            io.github.gcbond.openhc.wireless.WirelessNotice.BluetoothOff -> {
-                add(context.getString(R.string.wireless_action_enable_bt), primary = true, onClick = actions.onEnableBluetooth)
-                add(start, primary = false, onClick = actions.onStart)
-            }
-            io.github.gcbond.openhc.wireless.WirelessNotice.BluetoothAddressMissing ->
-                add(context.getString(R.string.wireless_action_fill_bt), primary = true, onClick = actions.onOpenSettings)
-            io.github.gcbond.openhc.wireless.WirelessNotice.WiredOnly ->
-                add(context.getString(R.string.wireless_action_open_settings), primary = true, onClick = actions.onOpenSettings)
-            is io.github.gcbond.openhc.wireless.WirelessNotice.TrustStoreCorrupt ->
-                add(context.getString(R.string.action_reset_trust), primary = true, onClick = actions.onResetTrustStore)
-            else -> add(start, primary = true, enabled = identityLoaded, onClick = actions.onStart)
-        }
-        return row
+    private fun wayTile(glyph: MenuGlyph, title: Int, description: Int, layout: MenuLayout): View = context.column().apply {
+        gravity = Gravity.CENTER_HORIZONTAL
+        background = context.roundedBackground(Palette.SegmentBackground, 16f)
+        val inset = context.dp(if (layout.compact || !layout.homeColumns) 10f else 16f)
+        setPadding(inset, inset, inset, inset)
+        val size = if (layout.compact) 38f else 46f
+        addView(glyphTile(glyph, size, 23f), LinearLayout.LayoutParams(context.dp(size), context.dp(size)))
+        addBlock(context.textView(context.getString(title), sizeSp = 16f, bold = true).apply { gravity = Gravity.CENTER }, top = 6f)
+        addBlock(body(context.getString(description), center = true, small = true), top = 4f)
     }
 
-    /** 右栏「有线连接」。 */
-    private fun wiredCard(
+    private fun glyphTile(glyph: MenuGlyph, size: Float, glyphSize: Float): View = context.row().apply {
+        gravity = Gravity.CENTER
+        minimumWidth = context.dp(size)
+        minimumHeight = context.dp(size)
+        background = context.roundedBackground(Palette.Tint, if (size <= 30f) 9f else 13f)
+        addView(GlyphView(context, glyph, Palette.Accent), LinearLayout.LayoutParams(context.dp(glyphSize), context.dp(glyphSize)))
+    }
+
+    private fun wiredContent(
         state: ConnectionUiState,
+        wireless: WirelessUiState,
         identityLoaded: Boolean,
         actions: HomeActions,
+        wirelessActions: WirelessActions,
         onShowProjection: () -> Unit,
-        compact: Boolean,
-    ): View {
-        val warning = state.phase == Phase.USB_DEBUGGING_ON || state.phase == Phase.REPLUG_REQUIRED ||
-            state.step == Step.PHONE_SWITCH_SLOW
-        val inner = context.column()
-        inner.addView(cardHeading(context, context.getString(R.string.home_wired_title)))
-        inner.addView(
-            context.textView(
-                phaseTitle(context, state.phase),
-                sizeSp = 18f,
-                color = if (warning) Palette.Warn else Palette.Text,
-                bold = true,
-            ).apply { setPadding(0, context.dp(6f), 0, 0) },
-        )
-        inner.addView(
-            context.textView(phaseHint(context, state), sizeSp = 13f, color = if (warning) Palette.Warn else Palette.Muted).apply {
-                setPadding(0, context.dp(6f), 0, 0)
-            },
-        )
-        val pin = state.pinCode
-        if (state.phase == Phase.PAIRING && pin != null) {
-            val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density) - 64f
-            val (box, gap) = QrPinLayout.pinRow(
-                widthDp,
-                pin.length,
-                if (compact) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
-            )
-            if (box > 0f) {
-                inner.addView(pinBoxes(context, pin, box, gap), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = context.dp(12f)
-                })
+        layout: MenuLayout,
+    ): View = context.column().apply {
+        val warn = state.phase == Phase.USB_DEBUGGING_ON || state.phase == Phase.REPLUG_REQUIRED || state.step == Step.PHONE_SWITCH_SLOW
+        addBlock(statusHead(MenuGlyph.CABLE, R.string.home_wired_title, phaseTitle(context, state.phase), layout, warn))
+        addBlock(body(phaseHint(context, state), center = true, warn = warn), top = 8f)
+        if (state.phase == Phase.PAIRING) state.pinCode?.let { addBlock(pin(it, layout.cardWidth, layout), top = layout.gap) }
+        state.notice?.let { addBlock(banner(noticeText(context, it)), top = 8f) }
+        val offerUsb = identityLoaded && HomeCardPolicy.offerUsbScanWhileWaiting(state.phase, prefs.wiredOnly, prefs.usbBluetooth, actions.phonePlugged)
+        if (offerUsb) wireless.notice?.let { addBlock(banner(wirelessNoticeText(context, it)), top = 8f) }
+        val buttons = buildList {
+            if (state.phase == Phase.PROJECTING) add(Action(R.string.action_show_projection, primary = true, run = onShowProjection))
+            if (state.phase == Phase.REPLUG_REQUIRED) add(Action(R.string.action_retry_now, primary = true, run = actions.onRetryNow))
+            if (offerUsb) add(Action(R.string.wireless_action_start, primary = true, run = wirelessActions.onStart))
+            add(Action(R.string.action_stop, enabled = state.phase != Phase.STOPPING, run = actions.onStop))
+        }
+        addBlock(actionBar(buttons, layout.cardWidth), top = layout.gap)
+    }
+
+    private fun wirelessContent(state: WirelessUiState, actions: WirelessActions, layout: MenuLayout): View = context.column().apply {
+        addBlock(statusHead(MenuGlyph.WIFI, R.string.home_wireless_title, wirelessPhaseTitle(context, state), layout))
+        addBlock(body(wirelessHint(context, state), center = true), top = 8f)
+        state.pinCode?.let { addBlock(pin(it, layout.cardWidth, layout), top = 12f) }
+        wirelessDetails(state, showAddress = false)
+        val buttons = buildList {
+            if (state.phase == WirelessPhase.PROJECTING) add(Action(R.string.action_show_projection, primary = true, run = actions.onShowProjection))
+            add(Action(R.string.action_stop, enabled = state.phase != WirelessPhase.STOPPING, run = actions.onStop))
+        }
+        addBlock(actionBar(buttons, layout.cardWidth), top = layout.gap)
+    }
+
+    private fun scanContent(state: WirelessUiState, qr: String, actions: WirelessActions, layout: MenuLayout): View {
+        val qrDp = layout.qrSize()
+        val qrPx = context.dp(qrDp).coerceAtLeast(1)
+        val cached = qrCache?.takeIf { it.size == qrPx && it.value == qr }
+            ?: CachedQr(qr, qrPx, QrCodes.bitmap(qr, qrPx)).also { qrCache = it }
+        val code = context.column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(ImageView(context).apply {
+                setImageBitmap(cached.bitmap)
+                setBackgroundColor(Color.WHITE)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = context.getString(R.string.home_qr_description)
+                // 老车机屏幕小，不做平滑，模块边缘保持锐利。
+                (drawable as? BitmapDrawable)?.paint?.isFilterBitmap = false
+            }, LinearLayout.LayoutParams(qrPx, qrPx))
+            state.pinCode?.let { addBlock(pin(it, qrDp, layout), top = 8f) }
+        }
+        val details = context.column().apply {
+            if (layout.homeColumns) addBlock(heading(wirelessPhaseTitle(context, state), layout, center = false), bottom = 8f)
+            addBlock(body(wirelessHint(context, state), center = !layout.homeColumns))
+            wirelessDetails(state, showAddress = true)
+            addBlock(actionBar(listOf(Action(R.string.action_stop, run = actions.onStop)), layout.cardWidth), top = layout.gap)
+        }
+        return if (layout.homeColumns) context.row().apply {
+            addView(code, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = context.dp(layout.gap)
+            })
+        } else context.column().apply {
+            addBlock(heading(wirelessPhaseTitle(context, state), layout), bottom = layout.gap)
+            addBlock(code)
+            addBlock(details, top = layout.gap)
+        }
+    }
+
+    private fun LinearLayout.wirelessDetails(state: WirelessUiState, showAddress: Boolean) {
+        addBlock(body(networkLine(state), small = true), top = 6f)
+        state.beacon?.let { wirelessBeaconText(context, it) }?.let { addBlock(body(it, small = true), top = 4f) }
+        if (state.addressMismatch) addBlock(banner(context.getString(R.string.wireless_warning_manual_address)), top = 6f)
+        if (showAddress) state.bluetoothAddress?.let { address ->
+            val source = when (state.bluetoothSource) {
+                BluetoothSource.MANUAL -> R.string.wireless_address_used_manual
+                BluetoothSource.USB_ADAPTER -> R.string.wireless_address_used_usb
+                else -> R.string.wireless_address_used_system
+            }
+            addBlock(body(context.getString(source, address), small = true), top = 4f)
+            if (state.bluetoothSource != BluetoothSource.USB_ADAPTER) {
+                addBlock(body(context.getString(R.string.wireless_address_check_hint), small = true), top = 4f)
             }
         }
-        state.notice?.let {
-            inner.addView(
-                rowDescription(context, noticeText(context, it), warn = true).apply {
-                    setPadding(0, context.dp(6f), 0, 0)
-                },
+        state.notice?.let { addBlock(banner(wirelessNoticeText(context, it)), top = 6f) }
+    }
+
+    private fun wirelessIdleActions(state: WirelessUiState, loaded: Boolean, actions: WirelessActions, primary: Boolean): List<Action> {
+        val start = Action(R.string.home_connect_scan, primary, loaded, actions.onStart)
+        return when (val notice = state.notice) {
+            is WirelessNotice.PermissionsDenied -> if (notice.permanently) {
+                listOf(Action(R.string.wireless_action_app_settings, primary, run = actions.onOpenAppSettings), start.copy(primary = false))
+            } else listOf(Action(R.string.wireless_action_grant, primary, run = actions.onStart))
+            WirelessNotice.BluetoothOff -> listOf(
+                Action(R.string.wireless_action_enable_bt, primary, run = actions.onEnableBluetooth), start.copy(primary = false),
             )
+            WirelessNotice.BluetoothAddressMissing -> listOf(Action(R.string.wireless_action_fill_bt, primary, run = actions.onOpenSettings))
+            WirelessNotice.WiredOnly -> listOf(Action(R.string.wireless_action_open_settings, primary, run = actions.onOpenSettings))
+            is WirelessNotice.TrustStoreCorrupt -> listOf(Action(R.string.action_reset_trust, primary, run = actions.onResetTrustStore))
+            else -> listOf(start)
+        }
+    }
+
+    private fun actionBar(actions: List<Action>, widthDp: Float): View = context.column().apply {
+        val stack = actions.size > 1 && widthDp < 168f * actions.size
+        orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        actions.forEachIndexed { index, action ->
+            val button = pillButton(context, context.getString(action.label), action.primary, action.enabled, action.run).apply {
+                minimumWidth = context.dp(if (actions.size == 1) 132f else 0f)
+            }
+            val params = when {
+                stack -> LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                actions.size == 1 -> LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                else -> LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            if (index > 0) {
+                if (stack) params.topMargin = context.dp(8f) else params.leftMargin = context.dp(10f)
+            }
+            addView(button, params)
+        }
+    }
+
+    private fun statusHead(glyph: MenuGlyph, mode: Int, title: String, layout: MenuLayout, warn: Boolean = false): View = context.column().apply {
+        gravity = Gravity.CENTER_HORIZONTAL
+        val size = if (layout.compact) 44f else 54f
+        addView(glyphTile(glyph, size, 27f), LinearLayout.LayoutParams(context.dp(size), context.dp(size)))
+        addBlock(body(context.getString(mode), center = true, small = true), top = 6f)
+        addBlock(heading(title, layout, warn = warn), top = 4f)
+    }
+
+    private fun heading(text: String, layout: MenuLayout, center: Boolean = true, warn: Boolean = false): TextView =
+        context.textView(text, sizeSp = if (layout.compact) 22f else 26f, color = if (warn) Palette.Warn else Palette.Text, bold = true).apply {
+            if (center) gravity = Gravity.CENTER
         }
 
-        val buttons = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+    private fun body(text: String, center: Boolean = false, small: Boolean = false, warn: Boolean = false): TextView =
+        context.textView(text, sizeSp = if (small) 13f else 15f, color = if (warn) Palette.Warn else if (small) Palette.Muted else Palette.Body).apply {
+            if (center) gravity = Gravity.CENTER
+            setLineSpacing(context.dp(2f).toFloat(), 1f)
         }
-        fun add(text: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-            buttons.addView(
-                pillButton(context, text, primary = primary, enabled = enabled, onClick = onClick),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (buttons.childCount > 0) leftMargin = context.dp(12f)
-                },
-            )
-        }
-        if (state.phase == Phase.IDLE) {
-            when (state.notice) {
-                Notice.VpnConsentRequired -> add(context.getString(R.string.action_grant_vpn), true, onClick = actions.onGrantVpn)
-                is Notice.TrustStoreCorrupt -> add(context.getString(R.string.action_reset_trust), true, onClick = actions.onResetTrustStore)
-                else -> add(context.getString(R.string.action_start), true, enabled = identityLoaded, onClick = actions.onStart)
-            }
-        } else {
-            if (state.phase == Phase.PROJECTING) {
-                add(context.getString(R.string.action_show_projection), true, onClick = onShowProjection)
-            }
-            if (state.phase == Phase.REPLUG_REQUIRED) {
-                add(context.getString(R.string.action_retry_now), false, onClick = actions.onRetryNow)
-            }
-            add(context.getString(R.string.action_stop), false, enabled = state.phase != Phase.STOPPING, onClick = actions.onStop)
-        }
-        inner.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(14f)
-        })
-        return cardBox(context, inner)
+
+    private fun pin(value: String, widthDp: Float, layout: MenuLayout): View {
+        val (box, gap) = QrPinLayout.pinRow(widthDp, value.length, if (layout.compact) 42f else 52f)
+        return pinBoxes(context, value, box, gap).apply { contentDescription = context.getString(R.string.home_pin_description, value) }
     }
 
     private fun networkLine(state: WirelessUiState): String = context.getString(
-        if (state.usingCarHotspot ?: WirelessPreferences(context).carHotspot) R.string.wireless_network_car_hotspot_line
+        if (state.usingCarHotspot ?: prefs.carHotspot) R.string.wireless_network_car_hotspot_line
         else R.string.wireless_network_line,
     )
 
-    /** 左下角：版本、当前模式。 */
-    private fun footer(prefs: WirelessPreferences, compact: Boolean): View {
-        val mode = if (prefs.wiredOnly) {
-            context.getString(R.string.home_mode_wired_only)
-        } else {
-            val parts = mutableListOf(context.getString(R.string.home_mode_both))
-            if (prefs.usbBluetooth) parts += context.getString(R.string.settings_usb_bluetooth)
-            if (prefs.systemBluetoothAutoConnect) parts += context.getString(R.string.home_mode_connect_on_bt)
-            parts.joinToString(" · ")
+    private fun footer(layout: MenuLayout): View {
+        val mode = if (prefs.wiredOnly) context.getString(R.string.home_mode_wired_only) else buildList {
+            add(context.getString(R.string.home_mode_both))
+            if (prefs.usbBluetooth) add(context.getString(R.string.settings_usb_bluetooth))
+            if (prefs.systemBluetoothAutoConnect) add(context.getString(R.string.home_mode_connect_on_bt))
+        }.joinToString(" · ")
+        val left = context.textView(context.getString(R.string.home_mode, mode), sizeSp = 12f, color = Palette.Muted)
+        val right = context.textView(context.getString(R.string.home_version, BuildConfig.VERSION_NAME), sizeSp = 12f, color = Palette.Muted)
+        return if (layout.contentWidth >= 480f) context.row().apply {
+            addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(right, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = context.dp(12f)
+            })
+        } else context.column().apply {
+            addBlock(left)
+            addBlock(right, top = 4f)
         }
-        val text = context.getString(R.string.home_version, BuildConfig.VERSION_NAME) + "\n" +
-            context.getString(R.string.home_mode, mode)
-        return context.textView(text, sizeSp = if (compact) 11f else 12f, color = Palette.Muted)
     }
 }

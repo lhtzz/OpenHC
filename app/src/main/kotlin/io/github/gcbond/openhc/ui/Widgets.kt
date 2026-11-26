@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -22,38 +23,25 @@ import android.widget.TextView
 
 /** 配色。车机上常年开着，固定用深色，不跟系统深浅色走。 */
 internal object Palette {
-    const val Background = 0xFF111822.toInt()
-    const val Card = 0x26FFFFFF
-    const val Text = 0xFFFFFFFF.toInt()
-    const val Muted = 0xFFB0B6C0.toInt()
-    const val Accent = 0xFF8FB8FF.toInt()
-    const val Warn = 0xFFFFB74D.toInt()
-    const val On = 0xFF2D7DF6.toInt()
-    const val SwitchOff = 0xFF4A505A.toInt()
-    const val Button = 0xFF59606B.toInt()
-    const val SegmentBackground = 0x1AFFFFFF
-    const val Divider = 0x1FFFFFFF
-    const val PinBox = 0xFF565D65.toInt()
-    const val PinText = 0xFFEBF4FE.toInt()
-    const val PrimaryStart = 0xFF1590FA.toInt()
-    const val PrimaryEnd = 0xFF00ACEB.toInt()
-    const val Secondary = 0xFF365173.toInt()
-    const val Raised = 0xFF1E2632.toInt()
-}
-
-/** 公共尺寸（dp 转 px 用 [dp]）。 */
-internal object Dimens {
-    /** 页面左右留白（宽屏）。 */
-    const val PageSide = 28f
-
-    /** 页面左右留白（窄屏）。 */
-    const val PageSideNarrow = 16f
-
-    /** 视口宽度到这个值算宽屏。 */
-    const val WIDE_PAGE_MIN = 900f
-
-    /** 高度低于这个值算「矮屏」（横屏车机常见）。 */
-    const val CompactHeight = 480f
+    const val Background = 0xFF0D1117.toInt()
+    const val Card = 0xFF161B22.toInt()
+    const val Text = 0xFFF0F3F7.toInt()
+    const val Body = 0xFFCBD3DF.toInt()
+    const val Muted = 0xFFA6B1C0.toInt()
+    const val Accent = 0xFF8BB6FF.toInt()
+    const val Tint = 0x292563EB
+    const val Warn = 0xFFFFC268.toInt()
+    const val WarnBackground = 0x18FFC268
+    const val WarnBorder = 0x44FFC268
+    const val On = 0xFF2563EB.toInt()
+    const val SwitchOff = 0xFF5D6878.toInt()
+    const val Button = 0xFF293241.toInt()
+    const val SegmentBackground = 0xFF0D1117.toInt()
+    const val Divider = 0xFF29313D.toInt()
+    const val PinBox = 0xFF262E3B.toInt()
+    const val PinText = 0xFFF0F3F7.toInt()
+    const val NavSelected = 0xFF1E2B40.toInt()
+    const val Raised = 0xFF1E2530.toInt()
 }
 
 internal fun Context.dp(value: Float): Int =
@@ -61,6 +49,10 @@ internal fun Context.dp(value: Float): Int =
 
 internal fun Context.sp(value: Float): Float =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
+
+internal fun View.menuLayout(): MenuLayout = resources.displayMetrics.run {
+    MenuLayout((if (width > 0) width else widthPixels) / density, (if (height > 0) height else heightPixels) / density)
+}
 
 /** 圆角实心背景。 */
 internal fun Context.roundedBackground(
@@ -75,12 +67,12 @@ internal fun Context.roundedBackground(
     if (strokeColor != null) setStroke(dp(strokeDp), strokeColor)
 }
 
-/** 渐变胶囊背景（主按钮）。 */
-internal fun gradientPill(context: Context): GradientDrawable =
-    GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Palette.PrimaryStart, Palette.PrimaryEnd)).apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = context.dp(24f).toFloat()
-    }
+/** 旧版 View 没有 RippleDrawable，用描边区分按下和方向键焦点。 */
+internal fun Context.controlBackground(color: Int, radius: Float): StateListDrawable = StateListDrawable().apply {
+    addState(intArrayOf(android.R.attr.state_pressed), roundedBackground(color, radius, Palette.Accent, 2f))
+    addState(intArrayOf(android.R.attr.state_focused), roundedBackground(color, radius, Palette.Accent, 2f))
+    addState(intArrayOf(), roundedBackground(color, radius))
+}
 
 /** 造一个统一风格的文字控件。 */
 internal fun Context.textView(
@@ -107,33 +99,41 @@ internal fun Context.row(): LinearLayout =
         gravity = Gravity.CENTER_VERTICAL
     }
 
-/** 页面标题（首页/设置页左上）。 */
-internal fun pageTitle(context: Context, text: String): TextView =
-    context.textView(text, sizeSp = 26f, bold = true).apply {
-        setPadding(0, context.dp(12f), 0, context.dp(4f))
-    }
+internal fun pageTitle(context: Context, text: String, compact: Boolean): TextView =
+    context.textView(text, sizeSp = if (compact) 20f else 24f, bold = true)
 
 /** 顶栏小按钮（「设置」「返回」）。 */
-internal fun topBarButton(context: Context, text: String, onClick: () -> Unit): TextView =
-    context.textView(text, sizeSp = 14f, color = Palette.Text).apply {
-        gravity = Gravity.CENTER
-        setPadding(context.dp(16f), context.dp(9f), context.dp(16f), context.dp(9f))
-        background = context.roundedBackground(Palette.Button, 20f)
-        isClickable = true
+internal fun topBarButton(context: Context, text: String, glyph: MenuGlyph, onClick: () -> Unit): View =
+    context.row().apply {
+        minimumHeight = context.dp(48f)
+        setPadding(context.dp(12f), context.dp(6f), context.dp(14f), context.dp(6f))
+        background = context.controlBackground(Palette.Button, 16f)
+        addView(GlyphView(context, glyph, Palette.Text), LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
+        addView(context.textView(text, sizeSp = 15f), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = context.dp(6f)
+        })
         isFocusable = true
         setOnClickListener { onClick() }
     }
 
-/** 卡片容器：半透明底 + 圆角 + 内边距。 */
-internal fun cardBox(context: Context, content: LinearLayout): LinearLayout =
-    LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        background = context.roundedBackground(Palette.Card, 14f)
-        setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
-        addView(content)
+/** 卡片容器：固定深色底、细描边和圆角。多出的空间用于上下居中，放不下则由外层滚动。 */
+internal fun cardBox(context: Context, content: View, padding: Float): LinearLayout =
+    context.column().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = context.roundedBackground(Palette.Card, 20f, Palette.Divider)
+        val inset = context.dp(padding)
+        setPadding(inset, inset, inset, inset)
+        addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-/** 胶囊按钮。[primary] 为 true 时用蓝色渐变，否则用次级底色。 */
+internal fun LinearLayout.addBlock(child: View, top: Float = 0f, bottom: Float = 0f, weight: Float = 0f) {
+    addView(child, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, weight).apply {
+        topMargin = context.dp(top)
+        bottomMargin = context.dp(bottom)
+    })
+}
+
+/** 胶囊按钮，触控高度至少 48dp。 */
 internal fun pillButton(
     context: Context,
     text: String,
@@ -142,8 +142,9 @@ internal fun pillButton(
     onClick: () -> Unit,
 ): TextView = context.textView(text, sizeSp = 15f, bold = true).apply {
     gravity = Gravity.CENTER
-    setPadding(context.dp(22f), context.dp(11f), context.dp(22f), context.dp(11f))
-    background = if (primary) gradientPill(context) else context.roundedBackground(Palette.Secondary, 24f)
+    minimumHeight = context.dp(48f)
+    setPadding(context.dp(16f), context.dp(9f), context.dp(16f), context.dp(9f))
+    background = context.controlBackground(if (primary) Palette.On else Palette.Button, 24f)
     alpha = if (enabled) 1f else 0.45f
     isEnabled = enabled
     isClickable = enabled
@@ -155,23 +156,24 @@ internal fun pillButton(
 internal fun actionButton(context: Context, text: String, onClick: () -> Unit): TextView =
     context.textView(text, sizeSp = 13f, color = Palette.Text).apply {
         gravity = Gravity.CENTER
+        minimumHeight = context.dp(44f)
         setPadding(context.dp(14f), context.dp(7f), context.dp(14f), context.dp(7f))
-        background = context.roundedBackground(Palette.Button, 16f)
+        background = context.controlBackground(Palette.Button, 16f)
         isClickable = true
         isFocusable = true
         setOnClickListener { onClick() }
     }
 
-/** 小标题（分组名、卡片名）。 */
-internal fun cardHeading(context: Context, text: String): TextView =
-    context.textView(text, sizeSp = 13f, color = Palette.Accent, bold = true)
-
 /** 分组框：小标题 + 一组行，行之间画细线。 */
-internal fun settingsGroup(context: Context, title: String, rows: List<View>): LinearLayout {
+internal fun settingsGroup(context: Context, title: String, glyph: MenuGlyph, rows: List<View>, compact: Boolean): LinearLayout {
     val inner = context.column()
-    inner.addView(cardHeading(context, title))
-    inner.addView(View(context).apply {
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dp(8f))
+    inner.addBlock(context.row().apply {
+        addView(GlyphView(context, glyph, Palette.Accent), LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)))
+        addView(context.textView(title, sizeSp = if (compact) 16f else 18f, bold = true),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = context.dp(8f)
+            },
+        )
     })
     rows.forEachIndexed { index, row ->
         if (index > 0) {
@@ -183,9 +185,9 @@ internal fun settingsGroup(context: Context, title: String, rows: List<View>): L
                 setBackgroundColor(Palette.Divider)
             })
         }
-        inner.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        inner.addBlock(row, top = if (index == 0) 10f else 0f)
     }
-    return cardBox(context, inner)
+    return cardBox(context, inner, if (compact) 16f else 20f)
 }
 
 /** 分组里的一行：标题 + 可选说明 + 右侧控件。 */
@@ -269,13 +271,15 @@ internal class PillSwitchView(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(context.dp(48f), context.dp(28f))
+        setMeasuredDimension(context.dp(48f), context.dp(44f))
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
-        val h = height.toFloat()
+        val h = context.dp(28f).toFloat()
         val w = width.toFloat()
         val r = h / 2f
+        val saved = canvas.save()
+        canvas.translate(0f, (height - h) / 2f)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         // 只有 RectF 版 drawRoundRect 是 API 1 就有的；float 版（和 Path.addRoundRect）要 API 21，
         // 安卓 4.1 上会 NoSuchMethodError。
@@ -294,6 +298,7 @@ internal class PillSwitchView(context: Context) : View(context) {
             paint.color = Palette.SwitchOff
             canvas.drawCircle(r, r, r - context.dp(4f), paint)
         }
+        canvas.restoreToCount(saved)
     }
 }
 
