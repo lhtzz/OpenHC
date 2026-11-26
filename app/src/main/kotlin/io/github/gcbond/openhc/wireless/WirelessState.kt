@@ -148,6 +148,7 @@ sealed class WirelessSignal {
         /** 这次二维码里用的车机蓝牙地址，以及它是手填的还是系统读到的。 */
         val bluetoothAddress: String? = null,
         val bluetoothSource: BluetoothSource? = null,
+        val usingCarHotspot: Boolean? = null,
     ) : WirelessSignal()
 
     /** 开始不了，或蓝牙后端切换时清除上次的提示，回到空闲。 */
@@ -200,6 +201,8 @@ data class WirelessUiState(
     val bluetoothAddress: String? = null,
     /** 上面那个地址是手填的还是系统读到的；null = 还没有地址。 */
     val bluetoothSource: BluetoothSource? = null,
+    /** 本次实际选择的热点方式；还没选定时用设置页里的值作为提示。 */
+    val usingCarHotspot: Boolean? = null,
     /** 这次连接是自动进入的「等已配对的手机回连」（同时也显示二维码，新手机照样能扫）。 */
     val autoReconnect: Boolean = false,
     /** 这次连接里 BLE 广播的情况；没发广播为 null。 */
@@ -241,6 +244,7 @@ object WirelessReducer {
             addressMismatch = signal.addressMismatch,
             bluetoothAddress = signal.bluetoothAddress,
             bluetoothSource = signal.bluetoothSource,
+            usingCarHotspot = signal.usingCarHotspot,
             projection = ConnectionReducer.reduce(ConnectionUiState(), ConnectionSignal.AttemptStarted(signal.attempt)),
             autoReconnect = signal.autoReconnect,
             // 自动回到等待时留着上一次的结束原因，看得出刚才为什么断了。

@@ -15,7 +15,7 @@ import io.github.gcbond.openhc.settings.WirelessPreferences
 
 /**
  * 从界面开始无线连接：先拿运行时权限（见 [WirelessPermissions]），拿到了再交给调度；被拒时把原因交给调度显示。
- * 开着「无线自动回连」时顺带申请蓝牙广播权限（安卓 12 起）；它被拒不挡扫码，只是不发广播。
+ * 用系统蓝牙时顺带申请蓝牙广播权限（安卓 12 起）；它被拒不挡扫码，只是不发广播。
  * 另外提供两个跳系统页面的入口：本应用的系统设置（权限被永久拒绝时）、请系统打开蓝牙。
  *
  * 必须在 Activity 构造时创建（结果回调要在 onCreate 之前注册）。
@@ -48,8 +48,7 @@ internal class WirelessStartFlow(
         // 通知权限只问一次（和有线共用这个记号），拒绝了也照常连接。
         val askNotifications = sdk >= Build.VERSION_CODES.TIRAMISU && !settings.notificationPermissionAsked &&
             !granted(WirelessPermissions.POST_NOTIFICATIONS)
-        // 广播权限被拒过也照样再问（系统拒绝两次后自己就不再弹框）：没有它就不能自动回连。
-        val askAdvertise = systemBluetooth && wirelessPrefs.autoReconnect && WirelessPermissions.advertise(sdk).any { !granted(it) }
+        val askAdvertise = systemBluetooth && WirelessPermissions.advertise(sdk).any { !granted(it) }
         if (missing.isEmpty() && !askNotifications && !askAdvertise) {
             controller().start()
             return

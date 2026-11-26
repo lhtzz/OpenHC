@@ -1,5 +1,7 @@
 package io.github.gcbond.openhc.connection
 
+import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
+
 /**
  * 手机已经连续多久不在车机上。纯逻辑，时间由调用方传入（单调时钟毫秒）。不是线程安全的。
  *
@@ -103,6 +105,13 @@ enum class StartDecision {
 }
 
 object StartPolicy {
+    /** 网卡模式是已有 USB 会话的重新枚举，不是一次新的插线。 */
+    internal fun newCablePhone(mode: PhoneUsbMode): Boolean =
+        mode == PhoneUsbMode.NORMAL || mode == PhoneUsbMode.USB_DEBUGGING
+
+    internal fun canStartOnCable(modes: Iterable<PhoneUsbMode>, gateOpen: Boolean, stoppedForThisPlug: Boolean): Boolean =
+        gateOpen && !stoppedForThisPlug && modes.any(::newCablePhone)
+
     /**
      * - 用户要求连接期间（[connectionWanted]）一律忽略：会话中途的重新枚举不能打断它；
      * - 闸门开着（没用过这次插入，或手机已经拔下够久）就开始；

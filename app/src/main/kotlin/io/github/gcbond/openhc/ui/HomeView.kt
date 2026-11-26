@@ -42,7 +42,7 @@ internal class WirelessActions(
 private const val QR_EXTRA_QUIET = 0.04f
 
 /**
- * 首页：左上应用名、右上「设置」；左栏无线（二维码、连接码），右栏有线（状态、提示、配对时的连接码）。
+ * 首页：左上「设置」、右上应用名；左栏无线（二维码、连接码），右栏有线（状态、提示、配对时的连接码）。
  *
  * android4-support 分支：改成普通 View 树。宽屏（[Dimens.WIDE_PAGE_MIN] 以上）排两栏，窄屏排一列整页滚动。
  * 每次状态变化都由 [HomeView.render] 重画整页 —— 状态是小对象、页面也不复杂，重建比做增量更新省事且不易出错。
@@ -112,14 +112,16 @@ internal class HomeView(context: Context) : ScrollView(context) {
         })
     }
 
-    /** 顶栏：左边应用名，右上「设置」。 */
+    /** 顶栏：「设置」和设置页的「返回」在同一侧。 */
     private fun topBar(onOpenSettings: () -> Unit): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(pageTitle(context, context.getString(R.string.app_name)), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(topBarButton(context, context.getString(R.string.action_settings), onOpenSettings))
+        row.addView(pageTitle(context, context.getString(R.string.app_name)).apply {
+            gravity = Gravity.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         return row
     }
 
@@ -258,7 +260,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
             gravity = Gravity.CENTER_VERTICAL
         }
         val info = listOfNotNull(
-            context.getString(R.string.wireless_network_line),
+            networkLine(state),
             state.beacon?.let { wirelessBeaconText(context, it) },
         ).joinToString("\n")
         bottom.addView(context.textView(info, sizeSp = 12f, color = Palette.Muted), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -301,7 +303,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
             )
         }
         if (!wirelessOff) {
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_network_line)).apply {
+            inner.addView(rowDescription(context, networkLine(state)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             })
         }
@@ -476,6 +478,11 @@ internal class HomeView(context: Context) : ScrollView(context) {
         })
         return cardBox(context, inner)
     }
+
+    private fun networkLine(state: WirelessUiState): String = context.getString(
+        if (state.usingCarHotspot ?: WirelessPreferences(context).carHotspot) R.string.wireless_network_car_hotspot_line
+        else R.string.wireless_network_line,
+    )
 
     /** 左下角：版本、当前模式。 */
     private fun footer(prefs: WirelessPreferences, compact: Boolean): View {

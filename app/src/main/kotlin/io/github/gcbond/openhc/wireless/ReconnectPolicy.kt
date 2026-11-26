@@ -97,10 +97,12 @@ internal object ReconnectPolicy {
         else -> AutoHold.READY
     }
 
-    /**
-     * 无线挡不挡有线：在进行的无线连接要挡；扫码等待里手机还没连上时（[WirelessUiState.waitingForReconnect]），有线来了就让给有线。
-     */
-    fun blocksWired(state: WirelessUiState): Boolean = state.active && !state.waitingForReconnect
+    /** 手动开始/开机等插线只接管自动等待；真插线可接管任何尚未接到手机的等待。 */
+    fun blocksWired(state: WirelessUiState, plugged: Boolean = false): Boolean = state.active &&
+        (if (plugged) state.phoneConnected else !state.waitingForReconnect)
+
+    fun mayTakeOverWithCable(state: WirelessUiState, phoneOnCable: Boolean): Boolean =
+        phoneOnCable && !blocksWired(state, plugged = true)
 }
 
 /**

@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.wireless
 
+import io.github.gcbond.openhc.connection.BluetoothSource
 import io.github.gcbond.openhc.core.session.WirelessEvent
 import io.github.gcbond.openhc.wireless.ReconnectTriggers.Decision
 import kotlin.test.Test
@@ -170,5 +171,22 @@ class ReconnectPolicyTest {
         assertTrue(ReconnectPolicy.blocksWired(run(WirelessSignal.AttemptStarted(2))))
         // 用户点开始的扫码连接照旧挡。
         assertTrue(ReconnectPolicy.blocksWired(run(WirelessSignal.AttemptStarted(3), WirelessSignal.Wireless(WirelessEvent.PairingReady(qr, "135790")))))
+    }
+
+    @Test
+    fun realCableCanTakeOverScanAndDialButNotAnAcceptedPhone() {
+        val dial = WirelessReducer.reduce(WirelessUiState(), WirelessSignal.AttemptStarted(1))
+        val usb = WirelessReducer.reduce(
+            WirelessUiState(), WirelessSignal.AttemptStarted(2, bluetoothSource = BluetoothSource.USB_ADAPTER),
+        )
+        val scan = WirelessReducer.reduce(usb, WirelessSignal.Wireless(WirelessEvent.PairingReady("x", "135790")))
+        for (waiting in listOf(dial, usb, scan)) {
+            assertTrue(ReconnectPolicy.blocksWired(waiting), "非插线事件不能接管")
+            assertTrue(ReconnectPolicy.mayTakeOverWithCable(waiting, phoneOnCable = true))
+            assertFalse(ReconnectPolicy.mayTakeOverWithCable(waiting, phoneOnCable = false), "授权期间已拔线")
+        }
+        val accepted = WirelessReducer.reduce(scan, WirelessSignal.Wireless(WirelessEvent.PhoneBluetoothConnected(phone)))
+        assertFalse(ReconnectPolicy.mayTakeOverWithCable(accepted, phoneOnCable = true))
+        assertFalse(ReconnectPolicy.mayTakeOverWithCable(accepted.copy(phase = WirelessPhase.PROJECTING), phoneOnCable = true))
     }
 }

@@ -169,6 +169,9 @@ class WirelessController(
     /** 有线要不要因为无线而不开始：扫码等待里手机还没连上时不挡（有线来了就让出）。 */
     val blocksWired: Boolean get() = ReconnectPolicy.blocksWired(state.value)
 
+    /** 真插线时只让无线接到手机之前的等待让位。 */
+    internal val phoneOnWireless: Boolean get() = ReconnectPolicy.blocksWired(state.value, plugged = true)
+
     /** 自动回连排着下一次等待（两次等待之间）：前台服务的通知据此显示「正在等已配对的手机回连」。 */
     @Volatile
     var autoRetryPending: Boolean = false
@@ -185,6 +188,9 @@ class WirelessController(
 
     private var attempt: Attempt? = null
     private var usbPreparation: UsbPreparation? = null
+    // 从收到插线接管请求到有线处理结束，新无线请求不得占用资源。
+    private var cableHandoffActive = false
+    private var pendingCableStart: (() -> Unit)? = null
     private var attemptCounter = 0
     /** 车机主动回连什么时候拨、拨谁（冷却、一次蓝牙连接只拨一次）。 */
     private val triggers = ReconnectTriggers(RECONNECT_COOLDOWN_MS)
@@ -302,7 +308,7 @@ class WirelessController(
         lastWiredActive = active
         if (active) {
             usbPreparation?.let { if (it.session != null) stopUsbPreparation(it, WirelessNotice.WiredActive) }
-            yieldWaiting("有线连接开始了")
+            yieldAutoWaiting("有线连接开始了")
             if (attempt == null) {
                 setAutoHold(AutoHold.WIRED_ACTIVE)
                 releaseForeground()
@@ -321,7 +327,21 @@ class WirelessController(
 
     /** 有线马上要开始：手机还没连上的等待先让出；有线没真的开始（例如没给授权）时过一会儿回到等待。 */
     fun yieldToWired() = post {
-        yieldWaiting("有线要开始")
+        yieldAutoWaiting("有线要开始")
+    }
+
+    /** 真插线可以接管尚未接到手机的无线等待，等蓝牙（含 USB 棒）收好后再开始。 */
+    internal fun yieldToPluggedCable(start: (() -> Unit) -> Unit) = post {
+        // 拿权限期间可能已经拔线，或者无线已经接到手机。两种情况都不打断无线。
+        if (cableHandoffActive || !ReconnectPolicy.mayTakeOverWithCable(state.value, phoneOnCable())) return@post
+        val waiting = attempt?.takeUnless { it.tearingDown }
+        if (waiting != null && !waiting.phoneArrival.tryYield()) return@post
+        cableHandoffActive = true
+        pendingCableStart = { start { post { cableHandoffActive = false } } }
+        cancelAutoRetry()
+        pendingAfterWired = null
+        usbPreparation?.let { stopUsbPreparation(it) }
+        waiting?.let { yieldWaiting(it, "插上了手机") }
     }
 
     /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样看要不要拨。 */
@@ -342,7 +362,7 @@ class WirelessController(
             return@post
         }
         val current = attempt
-        if (current != null && isWaiting(current)) {
+        if (current != null && !current.tearingDown && current.phoneArrival.tryYield()) {
             Log.i(TAG, "打开了只用数据线连接，停止第 ${current.id} 次无线连接（手机还没连上）")
             current.stopReason = StopReason.AUTO_OFF
             current.causes.onUserStop()
@@ -481,7 +501,7 @@ class WirelessController(
         dial: ReconnectTarget? = null,
         usb: UsbReady? = null,
     ) {
-        if (attempt != null || (usbPreparation != null && usb == null)) return
+        if (cableHandoffActive || attempt != null || (usbPreparation != null && usb == null)) return
         userStopped = false
         if (wirelessPrefs.wiredOnly) return blocked(kind, WirelessNotice.WiredOnly, AutoHold.WIRED_ONLY)
         val useUsb = wirelessPrefs.usbBluetooth
@@ -561,7 +581,7 @@ class WirelessController(
         Log.i(TAG, "画布 ${display.width}x${display.height}（全屏${if (fullScreen) "开" else "关"}，界面大小 ${settings.uiScalePercent}%）")
         val clarity = ClarityPreferences(app).clarity
         val audio = AudioPreferences(app).toSettings()
-        val beacon = if (kind == Kind.RECONNECT) null else adapter?.let { beaconPlan(kind, it) }
+        val beacon = adapter?.let { beaconPlan(kind, it) }
         if (kind == Kind.AUTO && beacon == null) {
             return blocked(kind, WirelessNotice.StartFailed("发不了 BLE 广播"), AutoHold.ADVERTISING_UNSUPPORTED)
         }
@@ -617,6 +637,7 @@ class WirelessController(
                 autoReconnect = kind == Kind.AUTO,
                 bluetoothAddress = address,
                 bluetoothSource = bluetooth.source,
+                usingCarHotspot = carHotspot != null,
             ),
         )
         current.runner.start()
@@ -685,7 +706,7 @@ class WirelessController(
         usbPreparation = null
         if (notice == null) apply(WirelessSignal.AttemptFinished(WirelessEndCause.UserStop)) else block(notice)
         refreshIdleStatus("USB 蓝牙准备结束")
-        if (pending.resumeWiredAfter && !wiredActive()) resumeWiredWaiting()
+        if (!cableHandoffActive && pending.resumeWiredAfter && !wiredActive()) resumeWiredWaiting()
     }
 
     private fun onUsbBluetoothClosed(pending: UsbPreparation, source: UsbBluetoothSession, problem: String?) {
@@ -722,15 +743,15 @@ class WirelessController(
     }
 
     /**
-     * 这次连接发不发广播、怎么发：只有被动等手机回连（已不再自动进入）才发；扫码连接不用（手机按二维码直接连车机），
-     * 车机主动回连也不用。还要有广播权限、车机支持。不发返回 null。
+     * 这次连接发不发广播、怎么发：被动等待或用户开始扫码时发，没配对或删过车机的手机可通过「发现车机」提醒连接；
+     * 车机主动回连不发。USB 蓝牙棒没有系统 BluetoothAdapter，因此仍只扫码、不发 BLE 广播。还要有 Android 5.0+、广播权限和车机支持。
      */
     private fun beaconPlan(kind: Kind, adapter: BluetoothAdapter): ReconnectBeacon.Options? {
         // 经典蓝牙扫码不依赖 BLE；老系统也不加载 API 21 才有的广告组件。
-        if (kind != Kind.AUTO || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null
+        if (kind == Kind.RECONNECT || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null
         val missing = WirelessPermissions.advertise(Build.VERSION.SDK_INT).filterNot { granted(it) }
         if (missing.isNotEmpty()) {
-            Log.i(TAG, "没有蓝牙广播权限，这次不发广播（${if (kind == Kind.AUTO) "不进入等待" else "只能扫码"}）")
+            Log.i(TAG, "没有蓝牙广播权限，这次不发广播（${if (kind == Kind.AUTO) "不进入等待" else "仍可扫码"}）")
             return null
         }
         val support = BleBeacon.support(adapter)
@@ -822,8 +843,9 @@ class WirelessController(
      * 真的开始拨了才记进拨号规则（[begin] 里 [ReconnectTriggers.commitDial]），没拨成不占名额。
      */
     private fun beginReconnect(address: String, why: String, preemptWired: Boolean, resumeWiredAfter: Boolean = false) {
+        if (cableHandoffActive) return
         fun giveUp() {
-            if (resumeWiredAfter) {
+            if (resumeWiredAfter && !cableHandoffActive && !wiredActive()) {
                 Log.i(TAG, "这次没拨成，让有线回到等插线")
                 resumeWiredWaiting()
             }
@@ -876,7 +898,8 @@ class WirelessController(
         handler.postDelayed({
             waitingForUi = false
             when {
-                attempt != null -> Log.i(TAG, "等界面时已经有连接在进行，不拨了")
+                cableHandoffActive || attempt != null || wiredActive() -> Log.i(TAG, "等界面时已经有连接在进行，不拨了")
+                phoneOnCable() -> giveUp()
                 !uiVisible() -> {
                     Log.i(TAG, "界面没能打开（多半缺悬浮窗权限或被系统拦了），这次不拨：开不了热点")
                     setAutoHold(AutoHold.UI_NOT_SHOWN)
@@ -983,19 +1006,19 @@ class WirelessController(
         apply(WirelessSignal.AutoHoldChanged(hold))
     }
 
-    /** 这次连接还在等手机经蓝牙连上（没在收尾）。 */
-    private fun isWaiting(current: Attempt): Boolean = !current.phoneSeen && !current.tearingDown
+    private fun yieldAutoWaiting(why: String) {
+        val current = attempt ?: return
+        if (current.kind != Kind.AUTO || current.tearingDown || !current.phoneArrival.tryYield()) return
+        yieldWaiting(current, why)
+    }
 
-    /** 让出还在等手机的自动等待；让了返回 true。 */
-    private fun yieldWaiting(why: String): Boolean {
-        val current = attempt ?: return false
-        if (current.kind != Kind.AUTO || !isWaiting(current)) return false
-        Log.i(TAG, "$why，停止等已配对的手机回连，让给有线")
+    /** 调用方已经抢到让出权：后续蓝牙事件不能反过来阻止有线。 */
+    private fun yieldWaiting(current: Attempt, why: String) {
+        DiagnosticLog.log(TAG, "$why，第 ${current.id} 次无线连接尚未接到手机，让给有线")
         current.stopReason = StopReason.YIELD
         current.causes.onUserStop()
         apply(WirelessSignal.StopRequested)
         teardown(current)
-        return true
     }
 
     /** 下一个广播序列号。 */
@@ -1146,8 +1169,7 @@ class WirelessController(
         var tearingDown = false
         var finished = false
 
-        /** 手机经蓝牙连上过。 */
-        var phoneSeen = false
+        val phoneArrival = WirelessPhoneArrival()
         var stopReason: StopReason? = null
 
         /** BLE 广播和 GATT 服务端；这次不发广播为 null。只在调度线程上用。 */
@@ -1211,6 +1233,8 @@ class WirelessController(
 
     /** 无线事件，在协议线程上（经执行器转来）。 */
     private fun onWirelessEvent(current: Attempt, event: WirelessEvent) {
+        // 先记下蓝牙已接入，不能等界面归并后才阻止插线接管。
+        if (event is WirelessEvent.PhoneBluetoothConnected) current.phoneArrival.onConnected()
         Log.i(TAG, "[${current.id}] $event")
         DiagnosticLog.log(TAG, "[${current.id}] $event")
         // 结束原因按发生的先后记，不等调度线程排到。
@@ -1221,7 +1245,6 @@ class WirelessController(
                 // 蓝牙控制监听开好了，手机连上来有地方接：这时才挂 GATT、发广播。
                 is WirelessEvent.PairingReady -> current.beacon?.onListenerReady()
                 is WirelessEvent.PhoneBluetoothConnected -> {
-                    current.phoneSeen = true
                     current.phoneAddress = event.address
                     current.beacon?.stop("手机经蓝牙连上了")
                 }
@@ -1367,7 +1390,7 @@ class WirelessController(
         if (current.usb == null) {
             current.phoneAddress?.let { triggers.onSessionEnded(it, current.projected, stoppedByUser = lastEndByUser) }
         }
-        if (current.resumeWiredAfter && (current.usb != null || !wirelessPrefs.wiredOnly) && !wiredActive()) {
+        if (!cableHandoffActive && current.resumeWiredAfter && (current.usb != null || !wirelessPrefs.wiredOnly) && !wiredActive()) {
             Log.i(TAG, "无线连接结束，让有线回到等插线（之前为无线让出来的）")
             resumeWiredWaiting()
         }
@@ -1433,6 +1456,11 @@ class WirelessController(
         handler.post {
             block()
             syncHotspotStandby()
+            if (attempt == null && usbPreparation == null) {
+                val start = pendingCableStart
+                pendingCableStart = null
+                start?.invoke()
+            }
         }
     }
 
@@ -1445,7 +1473,7 @@ class WirelessController(
         // 车机主动回连要等车机连上手机的蓝牙控制通道才开：手机不在旁边时不顶掉车机自己的 WiFi。
         // 用车机自带热点的连接不开本地热点：开本地热点会把车主开的热点挤掉。
         val wanted = current != null && current.usb == null && current.carHotspot == null &&
-            (current.kind != Kind.RECONNECT || current.phoneSeen) &&
+            (current.kind != Kind.RECONNECT || current.phoneArrival.phoneConnected) &&
             !wirelessPrefs.wiredOnly && !wiredActive()
         if (wanted == hotspotStandby) return
         hotspotStandby = wanted

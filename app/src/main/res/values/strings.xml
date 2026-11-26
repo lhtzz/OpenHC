@@ -111,7 +111,10 @@
 
     <!-- 设置 -->
     <string name="settings_title">设置</string>
-    <string name="settings_apply_hint">修改在下次连接时生效。</string>
+    <string name="settings_apply_hint">大部分设置下次连接时生效。</string>
+    <string name="settings_reconnect_title">重新连接后生效</string>
+    <string name="settings_reconnect_message">已保存：%1$s。当前连接继续使用原设置，停止后重新连接即可应用这些改动。</string>
+    <string name="settings_reconnect_hotspot">无线热点配置</string>
     <string name="settings_fps">画面流畅度（帧率）</string>
     <string name="settings_fps_auto">自动：按屏幕刷新率（%1$d fps）</string>
     <string name="settings_fps_fixed">%1$d 帧</string>

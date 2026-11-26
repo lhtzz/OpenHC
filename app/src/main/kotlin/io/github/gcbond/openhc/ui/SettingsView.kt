@@ -144,14 +144,16 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(pageTitle(context, context.getString(R.string.settings_title)))
+        row.addView(topBarButton(context, context.getString(R.string.action_back)) { onBackAction() })
+        row.addView(pageTitle(context, context.getString(R.string.settings_title)).apply {
+            setPadding(context.dp(12f), paddingTop, paddingRight, paddingBottom)
+        })
         row.addView(
             context.textView(context.getString(R.string.settings_apply_hint), sizeSp = 12f, color = Palette.Muted),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = context.dp(16f)
             },
         )
-        row.addView(topBarButton(context, context.getString(R.string.action_back)) { onBackAction() })
         return row
     }
 

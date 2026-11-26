@@ -137,6 +137,8 @@ class ConnectionController(context: Context) {
     /** 只保留本进程最后一次成功输码配对的车机身份，不被失败的回连覆盖。 */
     private var lastWiredPairing: WiredIdentitySnapshot? = null
     private val gate = ReplugGate(REPLUG_ABSENT_MS)
+    // 用户停止以后只抑制本次插入的自动启动，不挡手动开始。
+    private val stoppedCable = ReplugGate(REPLUG_ABSENT_MS)
     private var gatePolling = false
 
     /** 发触摸用，主线程读。 */
@@ -146,28 +148,50 @@ class ConnectionController(context: Context) {
     // ---------------------------------------------------------------- 对外操作（任意线程）
 
     /** 首页「开始」。 */
-    fun start() = post { onStartRequest(StartTrigger.BUTTON) }
+    fun start() = post {
+        stoppedCable.disarm()
+        onStartRequest(StartTrigger.BUTTON)
+    }
 
-    /** 应用被 USB 设备接入事件拉起（插线或手机切成网卡）。已有会话时通知它检查设备。 */
-    fun onUsbAttached() = post {
+    /** 真插线或回到前台时询问。已有会话则只在接入事件到达时唤醒它扫描设备。 */
+    internal fun checkCableStart(wakeSession: Boolean, allowStart: Boolean, onReady: () -> Unit) = post {
         val current = attempt
-        if (current == null) {
-            onStartRequest(StartTrigger.USB_ATTACH)
-        } else if (!current.tearingDown) {
-            current.wired?.onUsbAttached()
+        if (current != null) {
+            if (wakeSession && !current.tearingDown) current.wired?.onUsbAttached()
+        } else if (allowStart && !connectionWanted && canAutoStartCable()) {
+            mainHandler.post(onReady)
+        }
+    }
+
+    /** 权限弹窗、无线收尾期间可能已经拔线；收尾完成后再核对一次。 */
+    internal fun startPluggedCable(onHandled: () -> Unit) = post {
+        try {
+            if (attempt == null && !connectionWanted && canAutoStartCable()) onStartRequest(StartTrigger.USB_ATTACH)
+        } finally {
+            onHandled()
         }
     }
 
     /** 等拔线重插时，用户坚持马上再试（例如手机其实已经换过）。 */
     fun retryNow() = post {
         if (attempt != null) return@post
+        stoppedCable.disarm()
         gate.disarm()
         connectionWanted = true
         beginAttempt()
     }
 
     /** 首页「停止」：本次连接按顺序收尾，不再自动重连。 */
-    fun stop() = post { stopCurrent() }
+    fun stop() = post {
+        if (phonePresent()) {
+            stoppedCable.arm(SystemClock.elapsedRealtime(), phonePresent = true)
+            ensureGatePolling()
+        }
+        stopCurrent()
+    }
+
+    /** 无线让有线结束等插线，不等同于用户停止。 */
+    internal fun stopWaitingForWireless() = post { stopCurrent() }
 
     /** Give a manual wireless start the idle cable slot only while no phone is on USB. */
     internal fun pauseForUsbBluetooth(decision: (Boolean) -> Unit) = post {
@@ -771,6 +795,20 @@ class ConnectionController(context: Context) {
 
     // ---------------------------------------------------------------- 拔线重插
 
+    private fun canAutoStartCable(): Boolean {
+        val modes = phoneModes()
+        val now = SystemClock.elapsedRealtime()
+        val present = modes.any { it in PRESENT_MODES }
+        updateStoppedCable(present, now)
+        gate.onPresence(present, now)
+        return StartPolicy.canStartOnCable(modes, gate.isOpen(now), stoppedCable.isArmed)
+    }
+
+    private fun updateStoppedCable(present: Boolean, now: Long) {
+        stoppedCable.onPresence(present, now)
+        if (stoppedCable.isArmed && stoppedCable.isOpen(now)) stoppedCable.disarm()
+    }
+
     private fun gateOpen(): Boolean {
         val now = SystemClock.elapsedRealtime()
         if (gate.isArmed) gate.onPresence(phonePresent(), now)
@@ -779,7 +817,7 @@ class ConnectionController(context: Context) {
 
     /** 闸门关着时每半秒查一次手机在不在：用户没在连接时也查，好判断下一次插线是不是拔够了时间。 */
     private fun ensureGatePolling() {
-        if (gatePolling || !gate.isArmed) return
+        if (gatePolling || (!gate.isArmed && !stoppedCable.isArmed)) return
         gatePolling = true
         handler.post(gatePoll)
     }
@@ -787,29 +825,36 @@ class ConnectionController(context: Context) {
     private val gatePoll = object : Runnable {
         override fun run() {
             gatePolling = false
-            if (!gate.isArmed) return
+            if (!gate.isArmed && !stoppedCable.isArmed) return
             val now = SystemClock.elapsedRealtime()
             val present = phonePresent()
+            updateStoppedCable(present, now)
             gate.onPresence(present, now)
-            if (gate.isOpen(now)) {
-                gate.disarm()
-                Log.i(TAG, "手机已拔下 ${REPLUG_ABSENT_MS / 1000} 秒以上，可以重新连接")
-                if (connectionWanted && attempt == null) beginAttempt()
-                return
+            if (gate.isArmed) {
+                if (gate.isOpen(now)) {
+                    gate.disarm()
+                    Log.i(TAG, "手机已拔下 ${REPLUG_ABSENT_MS / 1000} 秒以上，可以重新连接")
+                    if (connectionWanted && attempt == null) beginAttempt()
+                } else if (connectionWanted && attempt == null) {
+                    apply(ConnectionSignal.ReplugWaiting(unplugged = !present))
+                }
             }
-            if (connectionWanted && attempt == null) apply(ConnectionSignal.ReplugWaiting(unplugged = !present))
-            gatePolling = true
-            handler.postDelayed(this, GATE_POLL_MS)
+            if (gate.isArmed || stoppedCable.isArmed) {
+                gatePolling = true
+                handler.postDelayed(this, GATE_POLL_MS)
+            }
         }
     }
 
     /** 车机上插着处于可用状态（普通、USB 调试、USB 网卡）的华为 / 荣耀手机。 */
-    private fun phonePresent(): Boolean {
-        val usb = usbManager ?: return false
+    private fun phonePresent(): Boolean = phoneModes().any { it in PRESENT_MODES }
+
+    private fun phoneModes(): List<PhoneUsbMode> {
+        val usb = usbManager ?: return emptyList()
         return try {
-            usb.deviceList.values.any { UsbDescriber.phoneMode(it) in PRESENT_MODES }
+            usb.deviceList.values.map(UsbDescriber::phoneMode)
         } catch (e: RuntimeException) {
-            false
+            emptyList()
         }
     }
 

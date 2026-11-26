@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.connection
 
+import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -106,6 +107,19 @@ class ReplugGateTest {
     fun startsWhenTheGateIsOpen() {
         assertEquals(StartDecision.START, StartPolicy.decide(StartTrigger.BUTTON, connectionWanted = false, gateOpen = true))
         assertEquals(StartDecision.START, StartPolicy.decide(StartTrigger.USB_ATTACH, connectionWanted = false, gateOpen = true))
+    }
+
+    @Test
+    fun onlyAFreshOrdinaryPhoneCanTakeOver() {
+        fun starts(vararg modes: PhoneUsbMode, gateOpen: Boolean = true, stopped: Boolean = false) =
+            StartPolicy.canStartOnCable(modes.asList(), gateOpen, stopped)
+
+        assertFalse(starts())
+        assertFalse(starts(PhoneUsbMode.NOT_A_PHONE, PhoneUsbMode.UNSUPPORTED, PhoneUsbMode.NCM))
+        assertTrue(starts(PhoneUsbMode.NOT_A_PHONE, PhoneUsbMode.NORMAL))
+        assertTrue(starts(PhoneUsbMode.USB_DEBUGGING))
+        assertFalse(starts(PhoneUsbMode.NORMAL, gateOpen = false))
+        assertFalse(starts(PhoneUsbMode.NORMAL, stopped = true))
     }
 
     @Test

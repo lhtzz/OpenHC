@@ -33,7 +33,7 @@ class OpenHcApp : Application() {
             wiredWaitingForPhone = {
                 connection.state.value.phase in WIRED_WAITING_PHASES && !BootStart.phonePlugged(this)
             },
-            stopWiredWaiting = { connection.stop() },
+            stopWiredWaiting = connection::stopWaitingForWireless,
             pauseWiredForUsbBluetooth = connection::pauseForUsbBluetooth,
             resumeWiredWaiting = { connection.start() },
             phoneOnCable = { BootStart.phonePlugged(this) },

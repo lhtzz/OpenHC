@@ -23,7 +23,11 @@ internal fun wirelessPhaseTitle(context: Context, state: WirelessUiState): Strin
         WirelessPhase.IDLE -> R.string.wireless_phase_idle
         // 自动进入的等待：标题说清是在等配对过的手机（二维码也照样显示，新手机能扫）。
         WirelessPhase.PREPARING -> if (state.autoReconnect) R.string.wireless_phase_auto else R.string.wireless_phase_preparing
-        WirelessPhase.WAITING_FOR_SCAN -> if (state.autoReconnect) R.string.wireless_phase_auto else R.string.wireless_phase_scan
+        WirelessPhase.WAITING_FOR_SCAN -> when {
+            state.autoReconnect -> R.string.wireless_phase_auto
+            state.beacon is BeaconStatus.Advertising -> R.string.wireless_phase_scan_or_discovery
+            else -> R.string.wireless_phase_scan
+        }
         WirelessPhase.CONNECTING -> R.string.wireless_phase_connecting
         WirelessPhase.PROJECTING -> R.string.wireless_phase_projecting
         WirelessPhase.STOPPING -> R.string.wireless_phase_stopping
@@ -36,7 +40,13 @@ internal fun wirelessHint(context: Context, state: WirelessUiState): String {
         WirelessPhase.IDLE -> context.getString(R.string.wireless_hint_idle)
         WirelessPhase.PREPARING -> context.getString(R.string.wireless_hint_preparing)
         WirelessPhase.WAITING_FOR_SCAN ->
-            context.getString(if (state.autoReconnect) R.string.wireless_hint_auto else R.string.wireless_hint_scan)
+            context.getString(
+                when {
+                    state.autoReconnect -> R.string.wireless_hint_auto
+                    state.beacon is BeaconStatus.Advertising -> R.string.wireless_hint_scan_or_discovery
+                    else -> R.string.wireless_hint_scan
+                },
+            )
         WirelessPhase.CONNECTING -> context.getString(R.string.hint_connecting)
         // 投屏段与有线相同，沿用有线的说明（分辨率、帧率、等第一帧、手机没开放触摸）。
         WirelessPhase.PROJECTING -> {

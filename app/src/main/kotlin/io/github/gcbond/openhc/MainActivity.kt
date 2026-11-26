@@ -3,10 +3,15 @@ package io.github.gcbond.openhc
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
@@ -17,13 +22,17 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.ConnectionUiState
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
+import io.github.gcbond.openhc.connection.StartPolicy
 import io.github.gcbond.openhc.platform.net.VpnConsent
+import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
+import io.github.gcbond.openhc.platform.usb.UsbDescriber
 import io.github.gcbond.openhc.projection.ProjectionFrame
 import io.github.gcbond.openhc.projection.ProjectionOwner
 import io.github.gcbond.openhc.projection.ProjectionPageSlot
@@ -32,6 +41,8 @@ import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.DiagnosticLog
 import io.github.gcbond.openhc.settings.LogExport
+import io.github.gcbond.openhc.settings.PendingSetting
+import io.github.gcbond.openhc.settings.ReconnectReminder
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.BootStartPolicy
 import io.github.gcbond.openhc.ui.HomeActions
@@ -54,17 +65,29 @@ import kotlinx.coroutines.launch
  * 状态仍由 StateFlow 推过来，这里订阅后在主线程重画当前页面。
  * 权限申请从 registerForActivityResult 改成 requestPermissions / startActivityForResult（兼容安卓 4.1）。
  *
- * 插线拉起、开机自动打开、开机静默连接的逻辑与原版一致，见各方法上的说明。
+ * 界面打开且手机插着，或此时插入手机时，优先尝试有线。无线已经接到手机时不切换。
  */
 class MainActivity : Activity() {
 
-    private enum class StartKind { START, USB_ATTACHED, BOOT }
+    private enum class StartKind(val plugged: Boolean = false) {
+        START, BOOT, USB_ATTACHED(plugged = true), USB_PRESENT(plugged = true),
+    }
 
     private enum class Screen { HOME, SETTINGS, PROJECTION }
 
+    private class SettingsEntry(val attempts: ReconnectReminder.Attempts, val values: Map<PendingSetting, Any?>)
+
     private lateinit var settings: AppSettings
+    private var settingsEntry: SettingsEntry? = null
     private var pendingStart: StartKind? = null
     private var vpnConfirmationInFlight = false
+    private var usbReceiverRegistered = false
+
+    private val usbAttached = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) checkUsbAttach(intent)
+        }
+    }
 
     private val controller: ConnectionController get() = (application as OpenHcApp).connection
     private val wireless: WirelessController get() = (application as OpenHcApp).wireless
@@ -166,6 +189,7 @@ class MainActivity : Activity() {
             if (!still) screen = Screen.HOME
         }
         if (wired.phase == Phase.PAIRING && screen == Screen.SETTINGS) screen = Screen.HOME
+        if (screen != Screen.SETTINGS) settingsEntry = null
 
         val requested = if (screen != Screen.PROJECTION) null else {
             ProjectionOwner(projectionWireless, if (projectionWireless) w.attempt else wired.attempt)
@@ -215,7 +239,7 @@ class MainActivity : Activity() {
                         renderCurrent()
                     }
                 },
-                onOpenSettings = { screen = Screen.SETTINGS; renderCurrent() },
+                onOpenSettings = ::openSettings,
                 onOpenAppSettings = { wirelessStart.openAppSettings() },
                 onEnableBluetooth = { wirelessStart.requestEnableBluetooth() },
                 onResetTrustStore = { wireless.resetTrustStoreAndStart() },
@@ -227,9 +251,37 @@ class MainActivity : Activity() {
                     renderCurrent()
                 }
             },
-            onOpenSettings = { screen = Screen.SETTINGS; renderCurrent() },
+            onOpenSettings = ::openSettings,
         )
         setContent(view)
+    }
+
+    private fun openSettings() {
+        val attempts = ReconnectReminder.attempts(controller.state.value, wireless.state.value)
+        settingsEntry = if (attempts.active) SettingsEntry(attempts, ReconnectReminder.read(this, settings)) else null
+        screen = Screen.SETTINGS
+        renderCurrent()
+    }
+
+    private fun closeSettings() {
+        val changes = settingsEntry?.let { entry ->
+            ReconnectReminder.changed(
+                entry.values, ReconnectReminder.read(this, settings), entry.attempts,
+                ReconnectReminder.attempts(controller.state.value, wireless.state.value),
+            )
+        }.orEmpty()
+        settingsEntry = null
+        wireless.onSettingsClosed()
+        screen = Screen.HOME
+        renderCurrent()
+        if (changes.isNotEmpty() && screen == Screen.HOME) {
+            val names = changes.map { getString(it.title) }.distinct().joinToString("、")
+            AlertDialog.Builder(this)
+                .setTitle(R.string.settings_reconnect_title)
+                .setMessage(getString(R.string.settings_reconnect_message, names))
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        }
     }
 
     private fun showSettings() {
@@ -239,11 +291,7 @@ class MainActivity : Activity() {
             systemBluetoothAddress = DeviceInfo.systemBluetoothAddress(this),
             // 「自动读取」按钮：用户手动触发，把所有来源的候选值都列出来让车主挑。
             onReadCandidates = { DeviceInfo.bluetoothAddressCandidates(this) },
-            onBack = {
-                wireless.onSettingsClosed()
-                screen = Screen.HOME
-                renderCurrent()
-            },
+            onBack = ::closeSettings,
         )
         setContent(view)
     }
@@ -319,11 +367,28 @@ class MainActivity : Activity() {
         super.onStart()
         projectionHostStarted = true
         projectionPage.mountedPage?.view?.setHostStarted(true)
+        try {
+            ContextCompat.registerReceiver(
+                this, usbAttached, IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED), ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            usbReceiverRegistered = true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "注册 USB 接入监听失败，仍可手动连接", e)
+        }
+        controller.checkCableStart(wakeSession = false, allowStart = true) {
+            if (projectionHostStarted && !isFinishing && (settings.wiredLwipEnabled || VpnConsent.isGranted(this))) {
+                requestStart(StartKind.USB_PRESENT)
+            }
+        }
     }
 
     override fun onStop() {
         projectionHostStarted = false
         projectionPage.mountedPage?.view?.setHostStarted(false)
+        if (usbReceiverRegistered) {
+            unregisterReceiver(usbAttached)
+            usbReceiverRegistered = false
+        }
         super.onStop()
     }
 
@@ -359,11 +424,7 @@ class MainActivity : Activity() {
     @SuppressLint("GestureBackNavigation")
     override fun onBackPressed() {
         when (screen) {
-            Screen.SETTINGS -> {
-                wireless.onSettingsClosed()
-                screen = Screen.HOME
-                renderCurrent()
-            }
+            Screen.SETTINGS -> closeSettings()
             Screen.PROJECTION -> {
                 screen = Screen.HOME
                 renderCurrent()
@@ -397,15 +458,31 @@ class MainActivity : Activity() {
         if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
         // 任务最初是插线拉起的话，从「最近任务」重开时系统会把那次的 Intent 再给一遍，那不是插线。
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        // 被「设备接入」拉起，说明用户在系统框里同意过用本应用打开手机：之后有线会话先等系统自动授权。
-        settings.usbAttachAccepted = true
-        Log.i(TAG, "插线拉起")
-        requestStart(StartKind.USB_ATTACHED)
+        checkUsbAttach(intent, openedBySystem = true)
+    }
+
+    private fun checkUsbAttach(intent: Intent, openedBySystem: Boolean = false) {
+        @Suppress("DEPRECATION")
+        val device = try {
+            intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+        } catch (e: RuntimeException) {
+            return
+        }
+        val mode = device?.let(UsbDescriber::phoneMode)
+        // 一些旧车机的 Activity 接入 Intent 不带设备；调度线程会再看真实设备列表。
+        val allowStart = mode?.let(StartPolicy::newCablePhone) ?: openedBySystem
+        if (!allowStart && mode != PhoneUsbMode.NCM) return
+        // 只有系统按默认应用拉起时才记录，不把普通广播当作用户已经选过默认应用。
+        if (openedBySystem && (mode != null || BootStart.phonePlugged(this))) settings.usbAttachAccepted = true
+        controller.checkCableStart(wakeSession = true, allowStart = allowStart) {
+            if (projectionHostStarted && !isFinishing) requestStart(StartKind.USB_ATTACHED)
+        }
     }
 
     private fun requestStart(kind: StartKind) {
-        if (wireless.blocksWired) {
-            // 两种连接同时只能有一种：插线拉起时只记一笔，用户点开始时给出原因。
+        // 前台检查、系统接入可同时到；不要重复启动权限请求。
+        if (pendingStart != null || vpnConfirmationInFlight) return
+        if (if (kind.plugged) wireless.phoneOnWireless else wireless.blocksWired) {
             Log.i(TAG, "无线连接正在进行，不开始有线连接（$kind）")
             if (kind == StartKind.START) {
                 controller.reportBlocked(Notice.StartFailed(getString(R.string.wireless_notice_wireless_active)))
@@ -427,7 +504,7 @@ class MainActivity : Activity() {
             return
         }
         val audio = AudioPreferences(this)
-        if (audio.micEnabled && !audio.micPermissionAsked && !MicPermission.granted(this)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audio.micEnabled && !audio.micPermissionAsked && !MicPermission.granted(this)) {
             audio.micPermissionAsked = true
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             return
@@ -438,6 +515,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
+            WirelessStartFlow.REQUEST_CODE -> wirelessStart.onPermissionResult()
             REQ_NOTIFICATION -> askNextPermission()
             REQ_MIC -> {
                 if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
@@ -462,16 +540,22 @@ class MainActivity : Activity() {
                 pendingStart = null
                 dispatch(kind)
             }
-            is VpnConsent.Status.NeedsUserConsent -> try {
-                // 开机拉起和插线请求可能同时到，不重复拉起同一个系统确认框。
-                vpnConfirmationInFlight = true
-                @Suppress("DEPRECATION")
-                startActivityForResult(consent.intent, REQ_VPN)
-                DiagnosticLog.log(TAG, "有线 VPN 授权：系统要求确认（$kind，API ${Build.VERSION.SDK_INT}）")
-            } catch (e: ActivityNotFoundException) {
-                vpnConfirmationInFlight = false
-                pendingStart = null
-                controller.reportBlocked(Notice.VpnUnavailable(getString(R.string.vpn_dialog_missing)))
+            is VpnConsent.Status.NeedsUserConsent -> {
+                if (kind == StartKind.USB_PRESENT) {
+                    pendingStart = null
+                    return
+                }
+                try {
+                    // 开机拉起和插线请求可能同时到，不重复拉起同一个系统确认框。
+                    vpnConfirmationInFlight = true
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(consent.intent, REQ_VPN)
+                    DiagnosticLog.log(TAG, "有线 VPN 授权：系统要求确认（$kind，API ${Build.VERSION.SDK_INT}）")
+                } catch (e: ActivityNotFoundException) {
+                    vpnConfirmationInFlight = false
+                    pendingStart = null
+                    controller.reportBlocked(Notice.VpnUnavailable(getString(R.string.vpn_dialog_missing)))
+                }
             }
             is VpnConsent.Status.Unavailable -> {
                 pendingStart = null
@@ -504,12 +588,13 @@ class MainActivity : Activity() {
     }
 
     private fun dispatch(kind: StartKind) {
-        // 无线在被动等已配对的手机回连的话先让出。
-        wireless.yieldToWired()
-        when (kind) {
-            StartKind.START, StartKind.BOOT -> controller.start()
-            StartKind.USB_ATTACHED -> controller.onUsbAttached()
+        if (kind.plugged) {
+            wireless.yieldToPluggedCable(controller::startPluggedCable)
+            return
         }
+        if (wireless.blocksWired) return
+        wireless.yieldToWired()
+        controller.start()
     }
 
     private companion object {

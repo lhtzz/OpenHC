@@ -19,6 +19,7 @@
     <string name="wireless_phase_idle">未开始</string>
     <string name="wireless_phase_preparing">正在准备</string>
     <string name="wireless_phase_scan">请用手机扫码</string>
+    <string name="wireless_phase_scan_or_discovery">扫码，或在手机提醒里连接</string>
     <string name="wireless_phase_connecting">正在连接</string>
     <string name="wireless_phase_projecting">投屏中</string>
     <string name="wireless_phase_stopping">正在断开</string>
@@ -27,6 +28,7 @@
     <string name="wireless_hint_idle">点「开始无线连接」，屏幕上会出现二维码，用华为手机扫码即可连接。</string>
     <string name="wireless_hint_preparing">正在打开蓝牙监听…</string>
     <string name="wireless_hint_scan">用华为手机扫描下面的二维码。第一次连接这台车机需要扫码配对，连接码已经包含在二维码里。</string>
+    <string name="wireless_hint_scan_or_discovery">用华为手机扫这个二维码；手机弹出「发现车机」提醒时，也可以点「连接」，输入这里的连接码。</string>
     <string name="wireless_hint_bt_handshake">手机已经通过蓝牙连上，正在握手…</string>
     <string name="wireless_hint_waiting_auth">握手完成，等待手机发起认证…</string>
     <string name="wireless_hint_auth_pairing">第一次连接这台车机，正在配对…</string>
@@ -65,7 +67,7 @@
     <string name="wireless_end_step_auth">认证失败（%1$s）</string>
     <string name="wireless_end_step_negotiation">和手机商量 WiFi 连接失败（%1$s）</string>
     <string name="wireless_end_reconnect">自动连接手机没成（%1$s）。可以点「开始无线连接」再试。</string>
-    <string name="wireless_end_reconnect_pairing">这台手机不认这台车机了，请点「开始无线连接」重新扫码配对。</string>
+    <string name="wireless_end_reconnect_pairing">这台手机不认这台车机了（可能在手机上删了这辆车），请点「开始无线连接」重新配对。</string>
     <string name="wireless_end_internal">内部错误（%1$s）</string>
 
     <!-- 通知 -->

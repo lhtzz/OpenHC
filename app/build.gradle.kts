@@ -23,7 +23,8 @@ val signingProperties: Properties? = (
 val api17Profile = providers.gradleProperty("openhc.api17Profile").orElse("standard").get()
 require(api17Profile in setOf("standard", "ohicar", "local-test", "public-preview")) { "Unknown openhc.api17Profile: $api17Profile" }
 val publicApi17Preview = api17Profile == "public-preview"
-val api17VersionCode = 40214
+val api17VersionCode = 40215
+val api17VersionName = "0.3.0-android4"
 
 // 连接参数（openhc-identity.json，格式见 docs/identity.example.json）：不进仓库，构建时从本机目录打进 assets。
 // 环境变量 OPENHC_IDENTITY_DIR 优先，其次 local.properties 的 openhc.identity.dir；都没有就不打包，装上后首页提示缺少。
@@ -60,15 +61,13 @@ android {
         }
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        // 这个分支是上游 0.2.7 的全套协议/音频能力 + 安卓 4.1～7.x 车机适配（minSdk 16）。
-        // 主线（main）是 0.2.7-android6（minSdk 23，versionCode 307）。
-        //
+        // 安卓 4.x 移植分支保留自己的版本序列，保证可以覆盖已安装的 OHiCar。
         versionCode = api17VersionCode
         versionName = when (api17Profile) {
-            "ohicar" -> "0.2.7-android4-v$api17VersionCode"
-            "local-test" -> "0.2.7-android4-api17-ng-test-v$api17VersionCode"
-            "public-preview" -> "0.2.7-android4-api17-public-preview-v$api17VersionCode"
-            else -> "0.2.7-android4"
+            "ohicar" -> "$api17VersionName-v$api17VersionCode"
+            "local-test" -> "$api17VersionName-api17-ng-test-v$api17VersionCode"
+            "public-preview" -> "$api17VersionName-api17-public-preview-v$api17VersionCode"
+            else -> api17VersionName
         }
         when (api17Profile) {
             "ohicar" -> resValue("string", "app_name", "OHiCar")

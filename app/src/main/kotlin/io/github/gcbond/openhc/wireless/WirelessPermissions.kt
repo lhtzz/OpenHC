@@ -13,8 +13,8 @@ package io.github.gcbond.openhc.wireless
  * 安卓 12、12L 上精确位置要和大致位置一起申请，系统框里才能选「精确」；只给大致位置不够用。
  * 通知权限（安卓 13 起）只是让前台服务的通知显示出来，拒绝了照样连接，不算必须。
  *
- * 「无线自动回连」开着时，安卓 12 起还要「附近的设备」里的广播权限（BLUETOOTH_ADVERTISE，见 [advertise]）。它不算必须：
- * 用户点开始时一起申请，拒绝了照样能扫码连接，只是不发广播、不能自动回连。更早的版本发广播用清单里的普通蓝牙权限。
+ * 系统蓝牙模式下，安卓 12 起发「发现车机」还要 BLUETOOTH_ADVERTISE（见 [advertise]）。拒绝了照样能扫码。
+ * USB 蓝牙棒不发这类广播，也不申请此权限。
  */
 object WirelessPermissions {
     // 直接写权限名：新版本才有的常量引用在老版本上会被 lint 当成新接口提示，值本身只是字符串。
@@ -58,7 +58,7 @@ object WirelessPermissions {
 
     /**
      * 一次系统框里要申请的：必须的、安卓 12/12L 上配套的大致位置，以及（还没问过时）通知权限；
-     * [advertise] 为 true（开着无线自动回连）时再加上广播权限。
+     * [advertise] 为 true 时给系统蓝牙加上可选的广播权限。
      * [WRITE_SETTINGS] 不在里面：它不走运行时弹窗，由界面单独拉起系统设置页。
      */
     fun toRequest(

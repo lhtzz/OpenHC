@@ -46,8 +46,7 @@ internal object DeviceInfo {
                 usable(settingsValue(context, key))?.let { return it }
             }
         }
-        usable(adapterAddress())?.let { return it }
-        return null
+        return usable(adapterAddress()) ?: usable(systemProperty(BluetoothAddressPolicy.VEHICLE_FALLBACK_PROPERTY_KEY))
     }
 
     /**
@@ -100,6 +99,8 @@ internal object DeviceInfo {
             }
         }
         adapterAddress()?.let { raw += it to "蓝牙适配器接口" }
+        val fallback = BluetoothAddressPolicy.VEHICLE_FALLBACK_PROPERTY_KEY
+        systemProperty(fallback)?.let { raw += it to "属性 $fallback" }
 
         // 按「整理后的地址」分组：能整理成标准写法的归到一起，整理不了的按原值分组。
         val grouped = LinkedHashMap<String, MutableList<String>>()

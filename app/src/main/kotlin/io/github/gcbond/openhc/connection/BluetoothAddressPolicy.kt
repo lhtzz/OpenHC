@@ -38,6 +38,9 @@ object BluetoothAddressPolicy {
     /** 最常用的那个属性名，保留给文档和旧代码引用。 */
     const val SYSTEM_PROPERTY_KEY = "persist.sys.bt_addr"
 
+    /** 最后才尝试的德赛西威等车机属性，不替换升级前已经能读到的地址。 */
+    internal const val VEHICLE_FALLBACK_PROPERTY_KEY = "persist.vehicle.bt.mac_addr"
+
     /**
      * 车机可能用来存本机蓝牙地址的系统属性名，按可靠性从高到低排。
      * 各家方案商写法不同（高通、联发科、瑞芯微、比亚迪、长城等都有各自的），全部试一遍。

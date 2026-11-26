@@ -145,5 +145,6 @@ class BluetoothAddressPolicyTest {
             assertEquals(true, key in BluetoothAddressPolicy.PROPERTY_KEYS, key)
         }
         assertEquals(BluetoothAddressPolicy.PROPERTY_KEYS.size, BluetoothAddressPolicy.PROPERTY_KEYS.distinct().size, "不能有重复")
+        assertEquals(false, BluetoothAddressPolicy.VEHICLE_FALLBACK_PROPERTY_KEY in BluetoothAddressPolicy.PROPERTY_KEYS)
     }
 }
