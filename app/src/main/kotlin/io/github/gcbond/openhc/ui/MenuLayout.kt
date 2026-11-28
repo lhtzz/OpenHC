@@ -14,6 +14,11 @@ internal data class MenuLayout(val width: Float, val height: Float) {
     val homeColumns = contentWidth >= 640f
     val settingsRail = contentWidth >= 700f
     val railWidth = if (compact) 176f else 212f
+    val themePlacement = when {
+        contentWidth >= 720f -> ThemePlacement.CENTER
+        contentWidth >= 254f -> ThemePlacement.INLINE
+        else -> ThemePlacement.SECOND_ROW
+    }
 
     /** 矮屏先缩二维码但不丢连接码，剩下的内容可以随整页滚动。 */
     fun qrSize(): Float {
@@ -22,6 +27,8 @@ internal data class MenuLayout(val width: Float, val height: Float) {
         return minOf(width, heightBudget, QrPinLayout.MAX_QR).coerceAtLeast(1f)
     }
 }
+
+internal enum class ThemePlacement { CENTER, INLINE, SECOND_ROW }
 
 internal enum class HomeCard { IDLE, WIRED, WIRELESS, SCAN }
 

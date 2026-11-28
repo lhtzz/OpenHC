@@ -19,6 +19,8 @@
 
     <!-- 设置页：分组名与分段选择里的短选项 -->
     <string name="settings_group_picture">画面</string>
+    <string name="settings_menu_theme_dark">深色主题</string>
+    <string name="settings_menu_theme_light">浅色主题</string>
     <string name="settings_group_connection">连接方式</string>
     <string name="settings_group_audio_debug">声音调试</string>
     <string name="settings_choice_auto">自动</string>

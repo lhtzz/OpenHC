@@ -9,4 +9,6 @@
     <style name="AppTheme" parent="@android:style/Theme.Holo.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
     </style>
+    <!-- 只包装菜单里的原生控件和弹窗；投屏 Activity 仍用 AppTheme。 -->
+    <style name="OpenHcLightMenuTheme" parent="@android:style/Theme.Holo.Light.NoActionBar" />
 </resources>

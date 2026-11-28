@@ -1,8 +1,7 @@
 package io.github.gcbond.openhc.ui
 
-import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -59,7 +58,8 @@ import java.text.DateFormat
 import java.util.Date
 
 /** 宽屏左侧固定分类目录、右侧滚动选中内容；窄屏滚动全部分组。所有设置沿用原保存与连接逻辑。 */
-internal class SettingsView(context: Context) : LinearLayout(context) {
+internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) {
+    private val palette get() = menu.palette
 
     private enum class Category(val title: Int, val glyph: MenuGlyph) {
         PICTURE(R.string.settings_group_picture, MenuGlyph.PICTURE),
@@ -75,6 +75,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         val systemBluetoothAddress: String?,
         val onReadCandidates: () -> List<BluetoothAddressCandidate>,
         val onBack: () -> Unit,
+        val onThemeChanged: (Boolean) -> Unit,
     )
 
     private var inputs: Inputs? = null
@@ -88,10 +89,12 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
     private var directoryPosition = 0
     private var restoreScroll = false
     private var pendingLePairing = false
+    private enum class DraftField { HOTSPOT_NAME, HOTSPOT_PASSWORD, BLUETOOTH_ADDRESS }
+    private val editors = mutableMapOf<DraftField, EditText>()
+    private class Draft(val text: String, val selectionStart: Int, val selectionEnd: Int, val focused: Boolean)
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Palette.Background)
     }
 
     fun render(
@@ -99,10 +102,11 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         systemBluetoothAddress: String?,
         onReadCandidates: () -> List<BluetoothAddressCandidate>,
         onBack: () -> Unit,
+        onThemeChanged: (Boolean) -> Unit,
         refresh: Boolean = false,
     ) {
         val previous = inputs
-        inputs = Inputs(settings, systemBluetoothAddress, onReadCandidates, onBack)
+        inputs = Inputs(settings, systemBluetoothAddress, onReadCandidates, onBack, onThemeChanged)
         // 当前页仍在显示时，后台连接状态变化不应打断编辑或把列表滚回顶部。
         if (refresh || parent == null || previous == null || previous.settings !== settings ||
             previous.systemBluetoothAddress != systemBluetoothAddress
@@ -116,6 +120,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
             val actual = menuLayout()
             val previous = lastLayout
             if (previous == null || actual.side != previous.side || actual.settingsRail != previous.settingsRail ||
+                actual.themePlacement != previous.themePlacement ||
                 actual.compact != previous.compact
             ) rebuild()
         }
@@ -130,6 +135,22 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         }
     }
 
+    /** 浅色要重建原生输入框，但不丢用户还没点保存的热点或蓝牙输入。数据只在此次切换中临时保留。 */
+    fun refreshAppearance() {
+        val drafts = editors.mapValues { (_, view) -> Draft(view.text.toString(), view.selectionStart, view.selectionEnd, view.hasFocus()) }
+        rebuild()
+        for ((field, draft) in drafts) {
+            val editor = editors[field] ?: continue
+            if (editor.text.toString() != draft.text) editor.setText(draft.text)
+            if (draft.focused) editor.requestFocus()
+            if (draft.selectionStart >= 0 && draft.selectionEnd >= 0) {
+                editor.setSelection(draft.selectionStart.coerceAtMost(editor.length()), draft.selectionEnd.coerceAtMost(editor.length()))
+            }
+        }
+    }
+
+    private fun editField(field: DraftField): EditText = EditText(menu.platformContext).also { editors[field] = it }
+
     private fun rebuild() {
         val input = inputs ?: return
         val layout = menuLayout()
@@ -140,9 +161,11 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         }
         mountedCategory = selected.takeIf { layout.settingsRail }
         val side = context.dp(layout.side)
+        setBackgroundColor(palette.background)
         setPadding(side, context.dp(if (layout.compact) 8f else 16f), side, 0)
         removeAllViews()
-        addBlock(topBar(layout))
+        editors.clear()
+        addBlock(topBar(layout, input.onThemeChanged))
         if (!layout.settingsRail) addBlock(applyHint(), top = 8f)
 
         val categories = mountedCategory?.let { listOf(it) } ?: Category.entries
@@ -175,19 +198,21 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-    private fun topBar(layout: MenuLayout): View = context.row().apply {
-        addView(topBarButton(context, context.getString(R.string.action_back), MenuGlyph.BACK) { inputs?.onBack?.invoke() })
-        addView(pageTitle(context, context.getString(R.string.settings_title), layout.compact),
-            LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = context.dp(12f) },
-        )
-        if (layout.settingsRail) {
-            addView(applyHint().apply { gravity = Gravity.END }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = context.dp(16f)
-            })
+    private fun topBar(layout: MenuLayout, onThemeChanged: (Boolean) -> Unit): View {
+        val start = context.row().apply {
+            addView(topBarButton(context, context.getString(R.string.action_back), MenuGlyph.BACK) { inputs?.onBack?.invoke() })
+            addView(pageTitle(context, context.getString(R.string.settings_title), layout.compact),
+                LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = context.dp(12f) },
+            )
         }
+        val end = if (layout.settingsRail) applyHint().apply {
+            gravity = Gravity.END
+            maxWidth = context.dp(228f)
+        } else null
+        return menuTopBar(menu, layout, start, end, onThemeChanged)
     }
 
-    private fun applyHint(): TextView = context.textView(context.getString(R.string.settings_apply_hint), sizeSp = 12f, color = Palette.Muted)
+    private fun applyHint(): TextView = context.textView(context.getString(R.string.settings_apply_hint), sizeSp = 12f, color = palette.muted)
 
     private fun navItem(category: Category): View = context.row().apply {
         val current = category == selected
@@ -195,9 +220,9 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         isFocusable = true
         minimumHeight = context.dp(48f)
         setPadding(context.dp(12f), context.dp(8f), context.dp(10f), context.dp(8f))
-        background = context.controlBackground(if (current) Palette.NavSelected else Palette.Background, 14f)
-        addView(GlyphView(context, category.glyph, if (current) Palette.Accent else Palette.Muted), LayoutParams(context.dp(22f), context.dp(22f)))
-        addView(context.textView(context.getString(category.title), sizeSp = 15f, color = if (current) Palette.Text else Palette.Body, bold = current),
+        background = context.controlBackground(if (current) palette.navSelected else palette.background, 14f)
+        addView(GlyphView(context, category.glyph, if (current) palette.accent else palette.muted), LayoutParams(context.dp(22f), context.dp(22f)))
+        addView(context.textView(context.getString(category.title), sizeSp = 15f, color = if (current) palette.text else palette.body, bold = current),
             LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = context.dp(10f) },
         )
         setOnClickListener {
@@ -224,7 +249,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         context.textView(
             context.getString(R.string.home_version, BuildConfig.VERSION_NAME) + "\n" + context.getString(R.string.home_tagline),
             sizeSp = if (compact) 11f else 12f,
-            color = Palette.Muted,
+            color = palette.muted,
         ).apply { gravity = Gravity.CENTER_HORIZONTAL }
 
     // ---------- 画面 ----------
@@ -312,7 +337,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         val inner = context.column()
         inner.addView(context.textView(title, sizeSp = 15f))
         if (description != null) {
-            inner.addView(context.textView(description, sizeSp = 13f, color = Palette.Muted).apply {
+            inner.addView(context.textView(description, sizeSp = 13f, color = palette.muted).apply {
                 setPadding(0, context.dp(3f), 0, 0)
             })
         }
@@ -449,21 +474,21 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         )
 
         if (enabled) {
-            val nameInput = EditText(context).apply {
+            val nameInput = editField(DraftField.HOTSPOT_NAME).apply {
                 hint = context.getString(R.string.settings_car_hotspot_name)
                 setText(wirelessPrefs.carHotspotName)
                 inputType = InputType.TYPE_CLASS_TEXT
                 setSingleLine(true)
-                setTextColor(Palette.Text)
-                setHintTextColor(Palette.Muted)
+                setTextColor(palette.text)
+                setHintTextColor(palette.muted)
             }
-            val passwordInput = EditText(context).apply {
+            val passwordInput = editField(DraftField.HOTSPOT_PASSWORD).apply {
                 hint = context.getString(R.string.settings_car_hotspot_password)
                 setText(wirelessPrefs.carHotspotPassword)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 setSingleLine(true)
-                setTextColor(Palette.Text)
-                setHintTextColor(Palette.Muted)
+                setTextColor(palette.text)
+                setHintTextColor(palette.muted)
             }
             inner.addView(nameInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(8f)
@@ -521,7 +546,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
             context.column().apply {
                 addView(context.textView(context.getString(R.string.settings_bt), sizeSp = 15f))
                 addView(
-                    context.textView(address ?: context.getString(R.string.settings_bt_value_missing), sizeSp = 14f, color = if (address == null) Palette.Warn else Palette.Text).apply {
+                    context.textView(address ?: context.getString(R.string.settings_bt_value_missing), sizeSp = 14f, color = if (address == null) palette.warn else palette.text).apply {
                         setPadding(0, context.dp(2f), 0, 0)
                     },
                 )
@@ -537,19 +562,19 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
             BluetoothSource.WIRED_LOCAL -> context.getString(R.string.settings_bt_current_wired_local, address ?: "")
             BluetoothSource.UNAVAILABLE -> context.getString(R.string.settings_bt_current_unavailable)
         }
-        inner.addView(context.textView(source + "\n" + context.getString(R.string.settings_bt_hint), sizeSp = 12f, color = Palette.Muted).apply {
+        inner.addView(context.textView(source + "\n" + context.getString(R.string.settings_bt_hint), sizeSp = 12f, color = palette.muted).apply {
             setPadding(0, context.dp(4f), 0, 0)
         })
 
         // 手动填写。
-        val input = EditText(context).apply {
+        val input = editField(DraftField.BLUETOOTH_ADDRESS).apply {
             hint = context.getString(R.string.settings_bt_manual_label)
             setText(savedManual ?: "")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
             filters = arrayOf(InputFilter.LengthFilter(17))
             setSingleLine(true)
-            setTextColor(Palette.Text)
-            setHintTextColor(Palette.Muted)
+            setTextColor(palette.text)
+            setHintTextColor(palette.muted)
         }
         inner.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(8f)
@@ -587,7 +612,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         })
         if (BluetoothAddressPolicy.normalize(savedManual) != null) {
             inner.addView(actionButton(context, context.getString(R.string.settings_bt_move_wired)) {
-                android.app.AlertDialog.Builder(context)
+                AlertDialog.Builder(menu.platformContext)
                     .setTitle(R.string.settings_bt_move_wired)
                     .setMessage(
                         if (current.source == BluetoothSource.WIRED_LOCAL) R.string.settings_bt_replace_wired_confirm
@@ -609,7 +634,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         }
         if (current.source == BluetoothSource.WIRED_LOCAL) {
             inner.addView(actionButton(context, context.getString(R.string.settings_bt_reset_wired)) {
-                android.app.AlertDialog.Builder(context)
+                AlertDialog.Builder(menu.platformContext)
                     .setTitle(R.string.settings_bt_reset_wired)
                     .setMessage(R.string.settings_bt_reset_wired_confirm)
                     .setNegativeButton(android.R.string.cancel, null)
@@ -634,7 +659,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
                 it.source,
             )
         }
-        android.app.AlertDialog.Builder(context)
+        AlertDialog.Builder(menu.platformContext)
             .setTitle(R.string.settings_bt_read_verify)
             .setMessage(text)
             .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -762,8 +787,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
     private fun openFirstAvailable(intents: List<Intent>) {
         for (intent in intents) {
             try {
-                if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                menu.activity.startActivity(intent)
                 return
             } catch (e: ActivityNotFoundException) {
                 // 换下一个。
@@ -868,13 +892,13 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         head.addView(
             context.column().apply {
                 addView(context.textView(title, sizeSp = 15f))
-                addView(context.textView(description, sizeSp = 12f, color = Palette.Muted).apply {
+                addView(context.textView(description, sizeSp = 12f, color = palette.muted).apply {
                     setPadding(0, context.dp(2f), 0, 0)
                 })
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        val note = context.textView("", sizeSp = 12f, color = Palette.Muted)
+        val note = context.textView("", sizeSp = 12f, color = palette.muted)
         note.visibility = View.GONE
         head.addView(actionButton(context, context.getString(R.string.settings_audio_preview)) {
             AudioPreview.play(usage, selected, lowLatency) { result ->
@@ -893,7 +917,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         // 声道：自动 + 1..20，横向可滑。
         val scroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
-            background = context.roundedBackground(Palette.SegmentBackground, 8f)
+            background = context.roundedBackground(palette.segmentBackground, 8f)
         }
         val chips = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -906,12 +930,12 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
                 context.textView(
                     if (value == AudioStreamChoice.AUTO) context.getString(R.string.settings_audio_stream_auto) else value.toString(),
                     sizeSp = 13f,
-                    color = if (on) Palette.Text else Palette.Muted,
+                    color = if (on) palette.onText else palette.muted,
                     bold = on,
                 ).apply {
                     gravity = Gravity.CENTER
                     setPadding(context.dp(14f), context.dp(7f), context.dp(14f), context.dp(7f))
-                    if (on) background = context.roundedBackground(Palette.On, 6f)
+                    if (on) background = context.roundedBackground(palette.on, 6f)
                     isClickable = true
                     setOnClickListener { onSelect(value) }
                 },
@@ -967,7 +991,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
             context.getString(R.string.log_share),
             context.getString(R.string.log_share_subject),
             actionButton(context, context.getString(R.string.log_share)) {
-                io.github.gcbond.openhc.settings.LogExport.share(context)
+                io.github.gcbond.openhc.settings.LogExport.share(menu.activity)
             },
         )
         val bluetooth = settingsRow(
@@ -995,7 +1019,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
             }
             io.github.gcbond.openhc.settings.DiagnosticLog.log("OpenHC-Wireless", "蓝牙自检：$result")
             handler.post {
-                android.app.AlertDialog.Builder(context)
+                AlertDialog.Builder(menu.platformContext)
                     .setTitle(R.string.settings_bluetooth_test)
                     .setMessage(result)
                     .setPositiveButton(android.R.string.ok, null)
@@ -1006,8 +1030,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
 
     /** 导出日志：有「另存为」就交给系统让用户挑目录，没有就直接写外置存储。 */
     private fun exportDiagnosticLog() {
-        val activity = context as? Activity
-        if (activity != null && io.github.gcbond.openhc.settings.LogExport.launchSave(activity)) return
+        if (io.github.gcbond.openhc.settings.LogExport.launchSave(menu.activity)) return
         // 安卓 4.1～4.3 没有「另存为」界面，直接写到 /sdcard/OpenHC/。
         val message = io.github.gcbond.openhc.settings.LogExport.saveToLegacyDir(context)
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -1020,7 +1043,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
     }
 
     private fun confirmClearDiagnosticLog(onCleared: () -> Unit = {}) {
-        android.app.AlertDialog.Builder(context)
+        AlertDialog.Builder(menu.platformContext)
             .setTitle(R.string.log_clear)
             .setMessage(R.string.log_clear_confirm)
             .setNegativeButton(android.R.string.cancel, null)
@@ -1034,7 +1057,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
     }
 
     private fun openDiagnosticLog() {
-        val text = context.textView(diagnosticLogText(), sizeSp = 11f, color = Palette.Text).apply {
+        val text = context.textView(diagnosticLogText(), sizeSp = 11f, color = palette.text).apply {
             typeface = android.graphics.Typeface.MONOSPACE
             setTextIsSelectable(true)
         }
@@ -1042,7 +1065,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
             setPadding(context.dp(12f), context.dp(8f), context.dp(12f), context.dp(8f))
             addView(text)
         }
-        val dialog = android.app.AlertDialog.Builder(context)
+        val dialog = AlertDialog.Builder(menu.platformContext)
             .setTitle(R.string.settings_log_open)
             .setMessage(context.getString(R.string.settings_log_path, io.github.gcbond.openhc.settings.DiagnosticLog.location()))
             .setView(scroll)
@@ -1066,9 +1089,8 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         val missing = LePairingRules.requiredPermissions(Build.VERSION.SDK_INT).filter {
             !io.github.gcbond.openhc.compat.Compat.granted(context, it)
         }
-        val activity = context as? Activity
-        if (missing.isNotEmpty() && activity != null) {
-            io.github.gcbond.openhc.compat.Compat.requestPermissions(activity, missing.toTypedArray(), REQ_LE_PAIRING)
+        if (missing.isNotEmpty()) {
+            io.github.gcbond.openhc.compat.Compat.requestPermissions(menu.activity, missing.toTypedArray(), REQ_LE_PAIRING)
             pendingLePairing = true
             return
         }
@@ -1078,7 +1100,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
     fun showLePairingDialog() {
         val session = LePairingSession(context)
         val message = context.textView(context.getString(R.string.le_pair_preparing), sizeSp = 15f)
-        val dialog = android.app.AlertDialog.Builder(context)
+        val dialog = AlertDialog.Builder(menu.platformContext)
             .setTitle(R.string.le_pair_title)
             .setView(ScrollView(context).apply {
                 setPadding(context.dp(16f), context.dp(8f), context.dp(16f), context.dp(8f))
@@ -1093,7 +1115,7 @@ internal class SettingsView(context: Context) : LinearLayout(context) {
         scope.launch {
             session.status.collect { status ->
                 message.text = pairingMessage(status)
-                message.setTextColor(if (status.stage == LePairingStage.FAILED) Palette.Warn else Palette.Text)
+                message.setTextColor(if (status.stage == LePairingStage.FAILED) palette.warn else palette.text)
             }
         }
         dialog.setOnDismissListener { session.close("对话框关了") }

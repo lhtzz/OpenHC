@@ -47,7 +47,8 @@ import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.BootStartPolicy
 import io.github.gcbond.openhc.ui.HomeActions
 import io.github.gcbond.openhc.ui.HomeView
-import io.github.gcbond.openhc.ui.Palette
+import io.github.gcbond.openhc.ui.MenuContext
+import io.github.gcbond.openhc.ui.MenuPalette
 import io.github.gcbond.openhc.ui.SettingsView
 import io.github.gcbond.openhc.ui.WirelessActions
 import io.github.gcbond.openhc.wireless.WirelessController
@@ -96,6 +97,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private lateinit var menuLayer: FrameLayout
+    private lateinit var menu: MenuContext
     private var homeView: HomeView? = null
     private var settingsView: SettingsView? = null
     private val projectionPage = ProjectionPageSlot(::mountProjectionPage, ::unmountProjectionPage)
@@ -123,14 +125,15 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = AppSettings(this)
+        menu = MenuContext(this, settings.lightMenu)
         identity = IdentityLoader.load(this)
         wirelessStart = WirelessStartFlow(this) { wireless }
 
-        root = FrameLayout(this).apply { setBackgroundColor(Palette.Background) }
+        root = FrameLayout(this).apply { setBackgroundColor(MenuPalette.Dark.background) }
         // 首页、设置盖在投屏画布上，而不是令 SurfaceView 不可见或把它移出窗口。
         // 用不透明背景遮住画面，子控件没消费的点击也由这层截住。
         menuLayer = FrameLayout(this).apply {
-            setBackgroundColor(Palette.Background)
+            setBackgroundColor(menu.palette.background)
             isClickable = true
         }
         root.addView(menuLayer, fillParent())
@@ -217,7 +220,7 @@ class MainActivity : Activity() {
         wired: ConnectionUiState,
         w: io.github.gcbond.openhc.wireless.WirelessUiState,
     ) {
-        val view = homeView ?: HomeView(this).also { homeView = it }
+        val view = homeView ?: HomeView(menu).also { homeView = it }
         view.render(
             wired = wired,
             wireless = w,
@@ -253,6 +256,7 @@ class MainActivity : Activity() {
                 }
             },
             onOpenSettings = ::openSettings,
+            onThemeChanged = ::setMenuLight,
         )
         setContent(view)
     }
@@ -277,7 +281,7 @@ class MainActivity : Activity() {
         renderCurrent()
         if (changes.isNotEmpty() && screen == Screen.HOME) {
             val names = changes.map { getString(it.title) }.distinct().joinToString("、")
-            AlertDialog.Builder(this)
+            AlertDialog.Builder(menu.platformContext)
                 .setTitle(R.string.settings_reconnect_title)
                 .setMessage(getString(R.string.settings_reconnect_message, names))
                 .setPositiveButton(android.R.string.ok, null)
@@ -286,16 +290,30 @@ class MainActivity : Activity() {
     }
 
     private fun showSettings(refresh: Boolean = false) {
-        val view = settingsView ?: SettingsView(this).also { settingsView = it }
+        val view = settingsView ?: SettingsView(menu).also { settingsView = it }
         view.render(
             settings = settings,
             systemBluetoothAddress = DeviceInfo.systemBluetoothAddress(this),
             // 「自动读取」按钮：用户手动触发，把所有来源的候选值都列出来让车主挑。
             onReadCandidates = { DeviceInfo.bluetoothAddressCandidates(this) },
             onBack = ::closeSettings,
+            onThemeChanged = ::setMenuLight,
             refresh = refresh,
         )
         setContent(view)
+    }
+
+    private fun setMenuLight(light: Boolean) {
+        if (screen == Screen.PROJECTION || menu.light == light) return
+        settings.lightMenu = light
+        menu.light = light
+        menuLayer.setBackgroundColor(menu.palette.background)
+        // 仅刷新菜单，不能重建 Activity 或增加投屏画布的挂载/解绑。
+        when (screen) {
+            Screen.HOME -> showHome(controller.state.value, wireless.state.value)
+            Screen.SETTINGS -> settingsView?.refreshAppearance()
+            Screen.PROJECTION -> Unit
+        }
     }
 
     private fun mountProjectionPage(owner: ProjectionOwner): ProjectionPage {

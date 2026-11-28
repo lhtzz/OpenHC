@@ -1,9 +1,9 @@
 package io.github.gcbond.openhc.ui
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -49,9 +49,10 @@ internal class WirelessActions(
  * 一张卡片展示当前连接。空闲时给出两种连法；进行中只画对应的状态和操作。
  * 矮屏可滚动，宽屏的说明/二维码横排。协议、权限和插线优先级仍由原控制器负责。
  */
-internal class HomeView(context: Context) : ScrollView(context) {
+internal class HomeView(private val menu: MenuContext) : ScrollView(menu) {
     private val root = context.column()
     private val prefs = WirelessPreferences(context)
+    private val palette get() = menu.palette
     private var draw: ((MenuLayout) -> Unit)? = null
     private var lastLayout: MenuLayout? = null
     private var shownCard: HomeCard? = null
@@ -61,7 +62,6 @@ internal class HomeView(context: Context) : ScrollView(context) {
     private data class Action(val label: Int, val primary: Boolean = false, val enabled: Boolean = true, val run: () -> Unit)
 
     init {
-        setBackgroundColor(Palette.Background)
         isFillViewport = true
         addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
@@ -74,8 +74,11 @@ internal class HomeView(context: Context) : ScrollView(context) {
         wirelessActions: WirelessActions,
         onShowProjection: () -> Unit,
         onOpenSettings: () -> Unit,
+        onThemeChanged: (Boolean) -> Unit,
     ) {
-        draw = { layout -> renderPage(layout, wired, wireless, identity, actions, wirelessActions, onShowProjection, onOpenSettings) }
+        draw = { layout ->
+            renderPage(layout, wired, wireless, identity, actions, wirelessActions, onShowProjection, onOpenSettings, onThemeChanged)
+        }
         drawPage(menuLayout())
     }
 
@@ -101,6 +104,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         wirelessActions: WirelessActions,
         onShowProjection: () -> Unit,
         onOpenSettings: () -> Unit,
+        onThemeChanged: (Boolean) -> Unit,
     ) {
         val loaded = identity is IdentityLoader.Result.Loaded
         val wiredOnly = prefs.wiredOnly
@@ -109,10 +113,11 @@ internal class HomeView(context: Context) : ScrollView(context) {
         shownCard = card
         if (card != HomeCard.SCAN) qrCache = null
 
+        setBackgroundColor(palette.background)
         val side = context.dp(layout.side)
         root.setPadding(side, context.dp(if (layout.compact) 8f else 16f), side, context.dp(10f))
         root.removeAllViews()
-        root.addBlock(topBar(layout, onOpenSettings))
+        root.addBlock(topBar(layout, onOpenSettings, onThemeChanged))
         identityNotice(identity)?.let { root.addBlock(it, top = layout.gap) }
         val content = when (card) {
             HomeCard.IDLE -> idleContent(wired, wireless, loaded, wiredOnly, actions, wirelessActions, layout)
@@ -124,14 +129,21 @@ internal class HomeView(context: Context) : ScrollView(context) {
         root.addBlock(footer(layout), top = if (layout.compact) 8f else 12f)
     }
 
-    private fun topBar(layout: MenuLayout, onOpenSettings: () -> Unit): View = context.row().apply {
-        addView(topBarButton(context, context.getString(R.string.action_settings), MenuGlyph.GEAR, onOpenSettings))
-        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        addView(glyphTile(MenuGlyph.PICTURE, 30f, 18f), LinearLayout.LayoutParams(context.dp(30f), context.dp(30f)).apply {
-            leftMargin = context.dp(8f)
-            rightMargin = context.dp(8f)
-        })
-        addView(pageTitle(context, context.getString(R.string.app_name), layout.compact))
+    private fun topBar(layout: MenuLayout, onOpenSettings: () -> Unit, onThemeChanged: (Boolean) -> Unit): View {
+        val start = topBarButton(context, context.getString(R.string.action_settings), MenuGlyph.GEAR, onOpenSettings)
+        val end = context.row().apply {
+            if (layout.contentWidth >= 360f) {
+                addView(glyphTile(MenuGlyph.PICTURE, 30f, 18f), LinearLayout.LayoutParams(context.dp(30f), context.dp(30f)).apply {
+                    rightMargin = context.dp(8f)
+                })
+            }
+            addView(pageTitle(context, context.getString(R.string.app_name), layout.compact).apply {
+                maxWidth = context.dp(minOf(228f, layout.contentWidth * .30f))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+        return menuTopBar(menu, layout, start, end, onThemeChanged)
     }
 
     private fun identityNotice(identity: IdentityLoader.Result): View? = when (identity) {
@@ -143,10 +155,10 @@ internal class HomeView(context: Context) : ScrollView(context) {
     }
 
     private fun banner(text: String, title: String? = null): View = context.column().apply {
-        background = context.roundedBackground(Palette.WarnBackground, 12f, Palette.WarnBorder)
+        background = context.roundedBackground(palette.warnBackground, 12f, palette.warnBorder)
         setPadding(context.dp(12f), context.dp(9f), context.dp(12f), context.dp(9f))
-        title?.let { addBlock(context.textView(it, sizeSp = 15f, color = Palette.Warn, bold = true), bottom = 4f) }
-        addBlock(context.textView(text, sizeSp = 13f, color = Palette.Body))
+        title?.let { addBlock(context.textView(it, sizeSp = 15f, color = palette.warn, bold = true), bottom = 4f) }
+        addBlock(context.textView(text, sizeSp = 13f, color = palette.body))
     }
 
     private fun idleContent(
@@ -207,7 +219,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
 
     private fun wayTile(glyph: MenuGlyph, title: Int, description: Int, layout: MenuLayout): View = context.column().apply {
         gravity = Gravity.CENTER_HORIZONTAL
-        background = context.roundedBackground(Palette.SegmentBackground, 16f)
+        background = context.roundedBackground(palette.segmentBackground, 16f)
         val inset = context.dp(if (layout.compact || !layout.homeColumns) 10f else 16f)
         setPadding(inset, inset, inset, inset)
         val size = if (layout.compact) 38f else 46f
@@ -220,8 +232,8 @@ internal class HomeView(context: Context) : ScrollView(context) {
         gravity = Gravity.CENTER
         minimumWidth = context.dp(size)
         minimumHeight = context.dp(size)
-        background = context.roundedBackground(Palette.Tint, if (size <= 30f) 9f else 13f)
-        addView(GlyphView(context, glyph, Palette.Accent), LinearLayout.LayoutParams(context.dp(glyphSize), context.dp(glyphSize)))
+        background = context.roundedBackground(palette.tint, if (size <= 30f) 9f else 13f)
+        addView(GlyphView(context, glyph, palette.accent), LinearLayout.LayoutParams(context.dp(glyphSize), context.dp(glyphSize)))
     }
 
     private fun wiredContent(
@@ -359,12 +371,12 @@ internal class HomeView(context: Context) : ScrollView(context) {
     }
 
     private fun heading(text: String, layout: MenuLayout, center: Boolean = true, warn: Boolean = false): TextView =
-        context.textView(text, sizeSp = if (layout.compact) 22f else 26f, color = if (warn) Palette.Warn else Palette.Text, bold = true).apply {
+        context.textView(text, sizeSp = if (layout.compact) 22f else 26f, color = if (warn) palette.warn else palette.text, bold = true).apply {
             if (center) gravity = Gravity.CENTER
         }
 
     private fun body(text: String, center: Boolean = false, small: Boolean = false, warn: Boolean = false): TextView =
-        context.textView(text, sizeSp = if (small) 13f else 15f, color = if (warn) Palette.Warn else if (small) Palette.Muted else Palette.Body).apply {
+        context.textView(text, sizeSp = if (small) 13f else 15f, color = if (warn) palette.warn else if (small) palette.muted else palette.body).apply {
             if (center) gravity = Gravity.CENTER
             setLineSpacing(context.dp(2f).toFloat(), 1f)
         }
@@ -385,8 +397,8 @@ internal class HomeView(context: Context) : ScrollView(context) {
             if (prefs.usbBluetooth) add(context.getString(R.string.settings_usb_bluetooth))
             if (prefs.systemBluetoothAutoConnect) add(context.getString(R.string.home_mode_connect_on_bt))
         }.joinToString(" · ")
-        val left = context.textView(context.getString(R.string.home_mode, mode), sizeSp = 12f, color = Palette.Muted)
-        val right = context.textView(context.getString(R.string.home_version, BuildConfig.VERSION_NAME), sizeSp = 12f, color = Palette.Muted)
+        val left = context.textView(context.getString(R.string.home_mode, mode), sizeSp = 12f, color = palette.muted)
+        val right = context.textView(context.getString(R.string.home_version, BuildConfig.VERSION_NAME), sizeSp = 12f, color = palette.muted)
         return if (layout.contentWidth >= 480f) context.row().apply {
             addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(right, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

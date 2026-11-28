@@ -38,6 +38,14 @@ class MenuLayoutTest {
         val veryNarrow = MenuLayout(100f, 240f)
         assertTrue(veryNarrow.qrSize() in 1f..veryNarrow.cardWidth)
     }
+
+    @Test
+    fun `top bar centers the theme control only when its sides have room`() {
+        assertEquals(ThemePlacement.CENTER, MenuLayout(776f, 400f).themePlacement)
+        assertEquals(ThemePlacement.INLINE, MenuLayout(775f, 400f).themePlacement)
+        assertEquals(ThemePlacement.INLINE, MenuLayout(320f, 480f).themePlacement)
+        assertEquals(ThemePlacement.SECOND_ROW, MenuLayout(280f, 320f).themePlacement)
+    }
 }
 
 class HomeCardPolicyTest {

@@ -3,11 +3,12 @@ package io.github.gcbond.openhc.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
 
 /** 装饰图标用旧版 Canvas 绘制，不使用 API 21 的矢量 Drawable。 */
-internal enum class MenuGlyph { GEAR, BACK, CABLE, WIFI, PICTURE, POWER, AUDIO, KEYS, DOCUMENT }
+internal enum class MenuGlyph { GEAR, BACK, CABLE, WIFI, PICTURE, POWER, AUDIO, KEYS, DOCUMENT, SUN, MOON }
 
 internal class GlyphView(context: Context, private val glyph: MenuGlyph, color: Int) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -18,6 +19,13 @@ internal class GlyphView(context: Context, private val glyph: MenuGlyph, color: 
         strokeJoin = Paint.Join.ROUND
     }
     private val oval = RectF()
+    private val moon = if (glyph == MenuGlyph.MOON) Path().apply {
+        moveTo(13.4f, 3.6f)
+        cubicTo(4.8f, 2.6f, 1.9f, 12.3f, 6.8f, 17.5f)
+        cubicTo(11.5f, 22.4f, 18.8f, 20.1f, 20.4f, 14.7f)
+        cubicTo(14.7f, 16.4f, 9.7f, 9.2f, 13.4f, 3.6f)
+        close()
+    } else null
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
@@ -94,6 +102,14 @@ internal class GlyphView(context: Context, private val glyph: MenuGlyph, color: 
                 line(8f, 12f, 16f, 12f)
                 line(8f, 16f, 16f, 16f)
             }
+            MenuGlyph.SUN -> {
+                canvas.drawCircle(12f, 12f, 4.3f, paint)
+                repeat(8) {
+                    line(12f, 2.4f, 12f, 4.4f)
+                    canvas.rotate(45f, 12f, 12f)
+                }
+            }
+            MenuGlyph.MOON -> moon?.let { canvas.drawPath(it, paint) }
         }
         canvas.restoreToCount(saved)
     }

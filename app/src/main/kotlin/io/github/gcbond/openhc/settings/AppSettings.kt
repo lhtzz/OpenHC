@@ -8,7 +8,7 @@ import io.github.gcbond.openhc.connection.BluetoothChoice
 import io.github.gcbond.openhc.connection.DisplayPlan
 
 /**
- * 应用设置（SharedPreferences）。改动在下一次连接时生效。任意线程可读写。
+ * 应用设置（SharedPreferences）。与会话有关的改动在下一次连接时生效。任意线程可读写。
  */
 class AppSettings internal constructor(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE))
@@ -98,6 +98,11 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_FULL_SCREEN, true)
         set(value) = prefs.edit { putBoolean(KEY_FULL_SCREEN, value) }
 
+    /** 首页和设置页配色立即生效，老版本升级时保留深色。 */
+    var lightMenu: Boolean
+        get() = prefs.getBoolean(KEY_LIGHT_MENU, false)
+        set(value) = prefs.edit { putBoolean(KEY_LIGHT_MENU, value) }
+
     /** 安卓 13 起的通知权限问过一次了（拒绝了也不再追问）。 */
     var notificationPermissionAsked: Boolean
         get() = prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)
@@ -114,5 +119,6 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         const val KEY_WIRED_LWIP = "wired_lwip_enabled"
         const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
         const val KEY_FULL_SCREEN = "full_screen"
+        const val KEY_LIGHT_MENU = "light_menu"
     }
 }

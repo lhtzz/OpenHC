@@ -9,9 +9,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
-import android.widget.HorizontalScrollView
-import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -20,29 +17,6 @@ import android.widget.TextView
 //
 // android4-support 分支：原来是 Compose 的 Material3 主题 + 一堆自定义 composable，现在全部换成
 // 系统 View + 手写 drawable。不依赖任何 UI 库，minSdk 16 就能跑。
-
-/** 配色。车机上常年开着，固定用深色，不跟系统深浅色走。 */
-internal object Palette {
-    const val Background = 0xFF0D1117.toInt()
-    const val Card = 0xFF161B22.toInt()
-    const val Text = 0xFFF0F3F7.toInt()
-    const val Body = 0xFFCBD3DF.toInt()
-    const val Muted = 0xFFA6B1C0.toInt()
-    const val Accent = 0xFF8BB6FF.toInt()
-    const val Tint = 0x292563EB
-    const val Warn = 0xFFFFC268.toInt()
-    const val WarnBackground = 0x18FFC268
-    const val WarnBorder = 0x44FFC268
-    const val On = 0xFF2563EB.toInt()
-    const val SwitchOff = 0xFF5D6878.toInt()
-    const val Button = 0xFF293241.toInt()
-    const val SegmentBackground = 0xFF0D1117.toInt()
-    const val Divider = 0xFF29313D.toInt()
-    const val PinBox = 0xFF262E3B.toInt()
-    const val PinText = 0xFFF0F3F7.toInt()
-    const val NavSelected = 0xFF1E2B40.toInt()
-    const val Raised = 0xFF1E2530.toInt()
-}
 
 internal fun Context.dp(value: Float): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
@@ -69,8 +43,8 @@ internal fun Context.roundedBackground(
 
 /** 旧版 View 没有 RippleDrawable，用描边区分按下和方向键焦点。 */
 internal fun Context.controlBackground(color: Int, radius: Float): StateListDrawable = StateListDrawable().apply {
-    addState(intArrayOf(android.R.attr.state_pressed), roundedBackground(color, radius, Palette.Accent, 2f))
-    addState(intArrayOf(android.R.attr.state_focused), roundedBackground(color, radius, Palette.Accent, 2f))
+    addState(intArrayOf(android.R.attr.state_pressed), roundedBackground(color, radius, menuPalette.accent, 2f))
+    addState(intArrayOf(android.R.attr.state_focused), roundedBackground(color, radius, menuPalette.accent, 2f))
     addState(intArrayOf(), roundedBackground(color, radius))
 }
 
@@ -78,7 +52,7 @@ internal fun Context.controlBackground(color: Int, radius: Float): StateListDraw
 internal fun Context.textView(
     text: CharSequence,
     sizeSp: Float = 15f,
-    color: Int = Palette.Text,
+    color: Int = menuPalette.text,
     bold: Boolean = false,
 ): TextView = TextView(this).apply {
     this.text = text
@@ -107,8 +81,8 @@ internal fun topBarButton(context: Context, text: String, glyph: MenuGlyph, onCl
     context.row().apply {
         minimumHeight = context.dp(48f)
         setPadding(context.dp(12f), context.dp(6f), context.dp(14f), context.dp(6f))
-        background = context.controlBackground(Palette.Button, 16f)
-        addView(GlyphView(context, glyph, Palette.Text), LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
+        background = context.controlBackground(context.menuPalette.button, 16f)
+        addView(GlyphView(context, glyph, context.menuPalette.text), LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
         addView(context.textView(text, sizeSp = 15f), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = context.dp(6f)
         })
@@ -116,11 +90,12 @@ internal fun topBarButton(context: Context, text: String, glyph: MenuGlyph, onCl
         setOnClickListener { onClick() }
     }
 
-/** 卡片容器：固定深色底、细描边和圆角。多出的空间用于上下居中，放不下则由外层滚动。 */
+/** 卡片容器：细描边和圆角。多出的空间用于上下居中，放不下则由外层滚动。 */
 internal fun cardBox(context: Context, content: View, padding: Float): LinearLayout =
     context.column().apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = context.roundedBackground(Palette.Card, 20f, Palette.Divider)
+        val palette = context.menuPalette
+        background = context.roundedBackground(palette.card, 20f, palette.divider)
         val inset = context.dp(padding)
         setPadding(inset, inset, inset, inset)
         addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -140,11 +115,11 @@ internal fun pillButton(
     primary: Boolean = true,
     enabled: Boolean = true,
     onClick: () -> Unit,
-): TextView = context.textView(text, sizeSp = 15f, bold = true).apply {
+): TextView = context.textView(text, sizeSp = 15f, color = if (primary) context.menuPalette.onText else context.menuPalette.text, bold = true).apply {
     gravity = Gravity.CENTER
     minimumHeight = context.dp(48f)
     setPadding(context.dp(16f), context.dp(9f), context.dp(16f), context.dp(9f))
-    background = context.controlBackground(if (primary) Palette.On else Palette.Button, 24f)
+    background = context.controlBackground(if (primary) context.menuPalette.on else context.menuPalette.button, 24f)
     alpha = if (enabled) 1f else 0.45f
     isEnabled = enabled
     isClickable = enabled
@@ -154,11 +129,11 @@ internal fun pillButton(
 
 /** 小号操作按钮（设置行右侧）。 */
 internal fun actionButton(context: Context, text: String, onClick: () -> Unit): TextView =
-    context.textView(text, sizeSp = 13f, color = Palette.Text).apply {
+    context.textView(text, sizeSp = 13f).apply {
         gravity = Gravity.CENTER
         minimumHeight = context.dp(44f)
         setPadding(context.dp(14f), context.dp(7f), context.dp(14f), context.dp(7f))
-        background = context.controlBackground(Palette.Button, 16f)
+        background = context.controlBackground(context.menuPalette.button, 16f)
         isClickable = true
         isFocusable = true
         setOnClickListener { onClick() }
@@ -168,7 +143,7 @@ internal fun actionButton(context: Context, text: String, onClick: () -> Unit): 
 internal fun settingsGroup(context: Context, title: String, glyph: MenuGlyph, rows: List<View>, compact: Boolean): LinearLayout {
     val inner = context.column()
     inner.addBlock(context.row().apply {
-        addView(GlyphView(context, glyph, Palette.Accent), LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)))
+        addView(GlyphView(context, glyph, context.menuPalette.accent), LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)))
         addView(context.textView(title, sizeSp = if (compact) 16f else 18f, bold = true),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 leftMargin = context.dp(8f)
@@ -182,7 +157,7 @@ internal fun settingsGroup(context: Context, title: String, glyph: MenuGlyph, ro
                     topMargin = context.dp(8f)
                     bottomMargin = context.dp(8f)
                 }
-                setBackgroundColor(Palette.Divider)
+                setBackgroundColor(context.menuPalette.divider)
             })
         }
         inner.addBlock(row, top = if (index == 0) 10f else 0f)
@@ -201,7 +176,7 @@ internal fun settingsRow(
     val left = context.column().apply {
         addView(context.textView(title, sizeSp = 15f))
         if (description != null) {
-            addView(context.textView(description, sizeSp = 13f, color = Palette.Muted).apply {
+            addView(context.textView(description, sizeSp = 13f, color = context.menuPalette.muted).apply {
                 setPadding(0, context.dp(3f), 0, 0)
             })
         }
@@ -223,7 +198,7 @@ internal fun settingsRow(
 
 /** 一行说明文字（次要色）。 */
 internal fun rowDescription(context: Context, text: String, warn: Boolean = false): TextView =
-    context.textView(text, sizeSp = 13f, color = if (warn) Palette.Warn else Palette.Muted).apply {
+    context.textView(text, sizeSp = 13f, color = if (warn) context.menuPalette.warn else context.menuPalette.muted).apply {
         setPadding(0, context.dp(4f), 0, context.dp(4f))
     }
 
@@ -275,6 +250,7 @@ internal class PillSwitchView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
+        val palette = context.menuPalette
         val h = context.dp(28f).toFloat()
         val w = width.toFloat()
         val r = h / 2f
@@ -284,18 +260,18 @@ internal class PillSwitchView(context: Context) : View(context) {
         // 只有 RectF 版 drawRoundRect 是 API 1 就有的；float 版（和 Path.addRoundRect）要 API 21，
         // 安卓 4.1 上会 NoSuchMethodError。
         if (isChecked) {
-            paint.color = Palette.On
+            paint.color = palette.on
             canvas.drawRoundRect(rectF(0f, 0f, w, h), r, r, paint)
             paint.color = Color.WHITE
             canvas.drawCircle(w - r, r, r - context.dp(3f), paint)
         } else {
             paint.style = android.graphics.Paint.Style.STROKE
             paint.strokeWidth = context.dp(1.5f).toFloat()
-            paint.color = Palette.SwitchOff
+            paint.color = palette.switchOff
             val inset = paint.strokeWidth / 2f
             canvas.drawRoundRect(rectF(inset, inset, w - inset, h - inset), r, r, paint)
             paint.style = android.graphics.Paint.Style.FILL
-            paint.color = Palette.SwitchOff
+            paint.color = palette.switchOff
             canvas.drawCircle(r, r, r - context.dp(4f), paint)
         }
         canvas.restoreToCount(saved)
@@ -318,16 +294,19 @@ internal fun segmented(
     selected: Int,
     onSelect: (Int) -> Unit,
 ): LinearLayout {
+    val palette = context.menuPalette
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        background = context.roundedBackground(Palette.SegmentBackground, 10f)
+        background = context.roundedBackground(palette.segmentBackground, 10f)
         setPadding(context.dp(3f), context.dp(3f), context.dp(3f), context.dp(3f))
     }
     options.forEachIndexed { index, label ->
-        val cell = context.textView(label, sizeSp = 13f, color = if (index == selected) Palette.Text else Palette.Muted).apply {
+        val active = index == selected
+        val cell = context.textView(label, sizeSp = 13f, color = if (active) palette.onText else palette.muted).apply {
             gravity = Gravity.CENTER
             setPadding(context.dp(10f), context.dp(7f), context.dp(10f), context.dp(7f))
-            if (index == selected) background = context.roundedBackground(Palette.On, 8f)
+            background = context.controlBackground(if (active) palette.on else palette.segmentBackground, 8f)
+            isSelected = active
             isClickable = true
             isFocusable = true
             setOnClickListener { if (index != selected) onSelect(index) }
@@ -344,9 +323,9 @@ internal fun pinBoxes(context: Context, pin: String, boxDp: Float, gapDp: Float)
         gravity = Gravity.CENTER
     }
     pin.forEachIndexed { index, ch ->
-        row.addView(context.textView(ch.toString(), sizeSp = 22f, color = Palette.PinText, bold = true).apply {
+        row.addView(context.textView(ch.toString(), sizeSp = 22f, bold = true).apply {
             gravity = Gravity.CENTER
-            background = context.roundedBackground(Palette.PinBox, 8f)
+            background = context.roundedBackground(context.menuPalette.pinBox, 8f)
         }, LinearLayout.LayoutParams(context.dp(boxDp), context.dp(boxDp)).apply {
             if (index > 0) leftMargin = context.dp(gapDp)
         })
@@ -358,6 +337,6 @@ internal fun pinBoxes(context: Context, pin: String, boxDp: Float, gapDp: Float)
 internal fun scrollPage(context: Context, content: View): ScrollView =
     ScrollView(context).apply {
         isFillViewport = true
-        setBackgroundColor(Palette.Background)
+        setBackgroundColor(context.menuPalette.background)
         addView(content)
     }

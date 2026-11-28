@@ -87,6 +87,25 @@ class WiredIdentityPreferencesTest {
         assertTrue(AppSettings(file.open()).wiredLwipEnabled)
     }
 
+    @Test
+    fun menuThemeDefaultsToDarkAndPersistsWithoutChangingWiredSettings() {
+        val file = PreferenceFile()
+        val settings = AppSettings(file.open()).apply {
+            manualBluetoothAddress = manual
+            fullScreen = false
+            wiredLwipEnabled = false
+        }
+        assertFalse(settings.lightMenu)
+        settings.lightMenu = true
+        val restarted = AppSettings(file.open())
+        assertTrue(restarted.lightMenu)
+        assertEquals(manual, restarted.manualBluetoothAddress)
+        assertFalse(restarted.fullScreen)
+        assertFalse(restarted.wiredLwipEnabled)
+        restarted.lightMenu = false
+        assertFalse(AppSettings(file.open()).lightMenu)
+    }
+
     /** 模拟写盘失败时先更新内存的 SharedPreferences 语义。每次 open 从磁盘副本重新读取。 */
     private class PreferenceFile {
         private val disk = mutableMapOf<String, Any?>()
