@@ -15,12 +15,14 @@ import android.util.Base64
 import io.github.gcbond.openhc.platform.bluetooth.RfcommEndpoint
 import io.github.gcbond.openhc.platform.bluetooth.RfcommEvents
 import io.github.gcbond.openhc.platform.usb.UsbCompat
+import io.github.gcbond.openhc.platform.usb.UsbDescriber
 import java.io.Closeable
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One manually started Classic Bluetooth host for the supported USB controller. */
+/** One manually started Classic Bluetooth host for an eligible USB controller. */
 class UsbBluetoothSession(
     context: Context,
     private val name: String,
@@ -43,7 +45,7 @@ class UsbBluetoothSession(
 
     // Only accessed on the worker. HCI command completions have a separate USB reader.
     private lateinit var manager: UsbManager
-    private var device: UsbDevice? = null
+    private var selectedDevice: Candidate? = null
     private var receiverRegistered = false
     private var permissionIntent: PendingIntent? = null
     private var permissionDeadline = 0L
@@ -57,6 +59,13 @@ class UsbBluetoothSession(
     private var phone: Link? = null
     private var serviceHandle = 0x10000L
     private val endpoints = linkedMapOf<Int, UsbRfcommEndpoint>()
+
+    private data class Candidate(val device: UsbDevice, val profile: UsbBluetoothHardware.Profile) {
+        val label: String get() = if (profile.knownCm591) "CM591（${device.idText()}）" else "标准 HCI 蓝牙棒（${device.idText()}）"
+
+        fun sameDevice(other: UsbDevice): Boolean = device.deviceName == other.deviceName &&
+            device.vendorId == other.vendorId && device.productId == other.productId
+    }
 
     private class Link(
         val address: String,
@@ -90,35 +99,43 @@ class UsbBluetoothSession(
         if (!ACTIVE.compareAndSet(null, this)) throw IOException("上一条 USB 蓝牙连接还在收尾，请稍后重试")
         manager = app.getSystemService(Context.USB_SERVICE) as? UsbManager
             ?: throw IOException("车机未提供 USB 主机接口")
-        val devices = manager.deviceList.values.filter(::matches)
-        val selected = devices.singleOrNull() ?: throw IOException(
-            if (devices.isEmpty()) "请插入 USB 蓝牙棒 CM591（10D7:B012）" else "请只插一只 CM591 蓝牙棒",
-        )
-        device = selected
+        val connected = manager.deviceList.values
+        val candidates = connected.mapNotNull { device ->
+            UsbBluetoothHardware.classify(UsbDescriber.describe(device))?.let { Candidate(device, it) }
+        }
+        if (candidates.isEmpty()) {
+            log("未发现支持的 HCI 接口；当前 USB ID：${connected.map { it.idText() }.distinct().take(12).joinToString().ifEmpty { "无" }}")
+            throw IOException("未识别到 USB 蓝牙棒：请插入 CM591（10D7:B012）或带标准 HCI 接口的经典蓝牙棒")
+        }
+        val preferred = UsbBluetoothHardware.preferred(candidates) { it.profile }
+        val selected = preferred.singleOrNull() ?: throw IOException("发现多只候选 USB 蓝牙棒，请只保留要用的一只再重试")
+        val device = selected.device
+        selectedDevice = selected
+        log("已发现 ${selected.label}")
         val filter = IntentFilter(permissionAction).apply { addAction(UsbManager.ACTION_USB_DEVICE_DETACHED) }
         UsbCompat.register(app, receiver, filter, checkNotNull(handler))
         receiverRegistered = true
-        if (manager.hasPermission(selected)) {
+        if (manager.hasPermission(device)) {
             openDevice(selected)
         } else {
-            log("已发现 CM591（10D7:B012），等待 USB 授权")
+            log("等待 USB 蓝牙授权")
             permissionDeadline = now() + PERMISSION_TIMEOUT_MS
             val request = UsbCompat.permissionIntent(app, permissionAction)
             permissionIntent = request
-            manager.requestPermission(selected, request)
+            manager.requestPermission(device, request)
             handler?.postDelayed(permissionPoll, PRESENCE_POLL_MS)
         }
     }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = runCatchingStage {
-            val selected = device ?: return@runCatchingStage
+            val selected = selectedDevice ?: return@runCatchingStage
             val reported = UsbCompat.deviceExtra(intent) ?: return@runCatchingStage
-            if (reported.deviceName != selected.deviceName || !matches(reported)) return@runCatchingStage
+            if (!selected.sameDevice(reported)) return@runCatchingStage
             when (intent.action) {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> checkPresent(selected)
                 permissionAction -> if (transport == null) {
-                    if (!manager.hasPermission(selected)) throw IOException("未获得 USB 蓝牙授权，请重试并选择允许")
+                    if (!manager.hasPermission(selected.device)) throw IOException("未获得 USB 蓝牙授权，请重试并选择允许")
                     openDevice(selected)
                 }
             }
@@ -127,28 +144,28 @@ class UsbBluetoothSession(
 
     private val permissionPoll: Runnable = object : Runnable {
         override fun run() = runCatchingStage {
-            val selected = device ?: return@runCatchingStage
+            val selected = selectedDevice ?: return@runCatchingStage
             if (transport != null) return@runCatchingStage
             checkPresent(selected)
             when {
-                manager.hasPermission(selected) -> openDevice(selected)
+                manager.hasPermission(selected.device) -> openDevice(selected)
                 now() >= permissionDeadline -> throw IOException("等待 USB 蓝牙授权超时")
                 else -> handler?.postDelayed(this, PRESENCE_POLL_MS)
             }
         }
     }
 
-    private fun openDevice(selected: UsbDevice) {
+    private fun openDevice(selected: Candidate) {
         handler?.removeCallbacks(permissionPoll)
         permissionIntent?.cancel()
         permissionIntent = null
         checkPresent(selected)
         if (stopRequested.get()) return finish(null)
-        val connection = manager.openDevice(selected) ?: throw IOException("无法打开已授权的 USB 蓝牙棒")
+        val connection = manager.openDevice(selected.device) ?: throw IOException("无法打开已授权的 USB 蓝牙棒")
         val adapter = try {
-            UsbBtHci.open(selected, connection) ?: throw IOException("无法占用 USB 蓝牙棒的 HCI 接口")
+            UsbBtHci.open(selected.device, connection, selected.profile)
         } catch (error: Exception) {
-            connection.close()
+            runCatching { connection.close() }
             throw error
         }
         transport = adapter
@@ -157,7 +174,7 @@ class UsbBluetoothSession(
         localAddress = address
         keys = app.getSharedPreferences("usb_bluetooth_link_keys", Context.MODE_PRIVATE)
         nextPresenceCheck = now() + PRESENCE_POLL_MS
-        log("CM591 初始化完成，已读取蓝牙地址")
+        log("${selected.label}初始化完成，已读取蓝牙地址")
         callback.onReady(this, address)
         handler?.post(pump)
     }
@@ -196,7 +213,7 @@ class UsbBluetoothSession(
             val adapter = transport ?: return@runCatchingStage
             val elapsed = now()
             if (elapsed >= nextPresenceCheck) {
-                checkPresent(checkNotNull(device))
+                checkPresent(checkNotNull(selectedDevice))
                 nextPresenceCheck = elapsed + PRESENCE_POLL_MS
             }
             if (incomingAddress != null && elapsed >= incomingDeadline) incomingAddress = null
@@ -380,8 +397,10 @@ class UsbBluetoothSession(
         }
     }
 
-    private fun checkPresent(selected: UsbDevice) {
-        if (manager.deviceList[selected.deviceName]?.let(::matches) != true) throw IOException("USB 蓝牙棒已拔出")
+    private fun checkPresent(selected: Candidate) {
+        if (manager.deviceList[selected.device.deviceName]?.let(selected::sameDevice) != true) {
+            throw IOException("USB 蓝牙棒已拔出或更换，请重新开始无线连接")
+        }
     }
 
     private fun post(task: () -> Unit) {
@@ -438,7 +457,6 @@ class UsbBluetoothSession(
         private const val ENCRYPTION_TIMEOUT_MS = 5_000L
         private val ACTIVE = java.util.concurrent.atomic.AtomicReference<UsbBluetoothSession?>(null)
 
-        internal fun supports(vendor: Int, product: Int): Boolean = vendor == 0x10d7 && product == 0xb012
-        internal fun matches(device: UsbDevice): Boolean = supports(device.vendorId, device.productId)
+        private fun UsbDevice.idText(): String = String.format(Locale.ROOT, "%04X:%04X", vendorId, productId)
     }
 }

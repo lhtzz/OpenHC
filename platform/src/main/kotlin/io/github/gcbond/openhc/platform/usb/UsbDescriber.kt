@@ -31,7 +31,9 @@ object UsbDescriber {
                 },
             )
         }
-        return UsbDeviceDescription(device.vendorId, device.productId, device.deviceClass, interfaces)
+        return UsbDeviceDescription(
+            device.vendorId, device.productId, device.deviceClass, interfaces, device.deviceSubclass, device.deviceProtocol,
+        )
     }
 
     /** 这台设备从有线投屏的角度看处于哪种状态，给界面显示用。 */

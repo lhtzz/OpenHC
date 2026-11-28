@@ -21,7 +21,7 @@ package io.github.gcbond.openhc.platform.bluetooth.usb
 internal object HciProtocol {
 
     // USB transport: HCI commands are sent with a class-specific control transfer.
-    const val USB_BT_REQ_TYPE_CLASS_INTERFACE_OUT = 0x20
+    const val USB_BT_REQ_TYPE_CLASS_DEVICE_OUT = 0x20
     const val USB_BT_CONTROL_REQUEST = 0x00
 
     // USB-IF "Wireless Controller" class codes identifying a Bluetooth dongle.
@@ -139,6 +139,16 @@ internal object HciProtocol {
             numHciCommandPackets = event.params[1].toInt() and 0xFF,
             opcode = opcode,
         )
+    }
+
+    enum class ClassicPairing { CLASSIC_WITH_SSP, LE_ONLY, NO_SSP }
+
+    /** Read Local Supported Features: status + exactly 8 feature octets (LMP feature page 0). */
+    fun classicPairing(returnParams: ByteArray): ClassicPairing? {
+        if (returnParams.size != 9 || returnParams[0] != 0.toByte()) return null
+        if (returnParams[1 + 4].toInt() and 0x20 != 0) return ClassicPairing.LE_ONLY // BR/EDR Not Supported
+        if (returnParams[1 + 6].toInt() and 0x08 == 0) return ClassicPairing.NO_SSP // Secure Simple Pairing (Controller Support)
+        return ClassicPairing.CLASSIC_WITH_SSP
     }
 
     /**
@@ -387,13 +397,6 @@ internal object HciProtocol {
             ((handle ushr 8) and 0x0F).toByte(),
             if (encrypt) 0x01 else 0x00,
         )
-
-    // Vendor firmware-download commands (OGF 0x3F). Used when HCI_Reset gets no
-    // response from a dongle whose chip needs firmware uploaded first.
-    // Without the vendor .hcd/.bin blob we can only enter download mode and
-    // report; the blob itself is not bundled.
-    val OP_BCM_DOWNLOAD_MINIDRIVER = opcode(0x3F, 0x002E)
-    val OP_RTL_DOWNLOAD_COMMAND = opcode(0x3F, 0x0020)
 
     // IO capability values (for IO_Capability_Request_Reply).
     const val IO_CAP_DISPLAY_ONLY = 0x00

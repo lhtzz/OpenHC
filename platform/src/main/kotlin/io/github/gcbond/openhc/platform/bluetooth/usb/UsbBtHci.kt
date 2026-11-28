@@ -5,12 +5,13 @@
  */
 package io.github.gcbond.openhc.platform.bluetooth.usb
 
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
+import android.os.Build
 import android.util.Log
+import io.github.gcbond.openhc.platform.usb.LegacyUsbDescriptors
 import java.io.Closeable
 import java.io.IOException
 import java.util.ArrayDeque
@@ -34,6 +35,7 @@ internal class UsbBtHci private constructor(
     eventEndpoint: UsbEndpoint,
     aclInEndpoint: UsbEndpoint,
     private val aclOutEndpoint: UsbEndpoint,
+    private val verifyClassicPairing: Boolean,
 ) : Closeable {
 
     sealed class HciResult<out T> {
@@ -48,34 +50,32 @@ internal class UsbBtHci private constructor(
         private val INVALID_ADDRESSES = setOf("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF", "02:00:00:00:00:00")
 
         /** The caller retains ownership of [connection] if opening fails. */
-        fun open(device: UsbDevice, connection: UsbDeviceConnection): UsbBtHci? {
-            if (!UsbBluetoothSession.matches(device) || connection.fileDescriptor < 0) return null
-            val interfaces = (0 until device.interfaceCount).map(device::getInterface)
-            val ordered = interfaces.sortedByDescending { intf ->
-                intf.interfaceClass == HciProtocol.USB_CLASS_WIRELESS_CONTROLLER &&
-                    intf.interfaceSubclass == HciProtocol.USB_SUBCLASS_RF &&
-                    intf.interfaceProtocol == HciProtocol.USB_PROTOCOL_BLUETOOTH
-            }
-            for (intf in ordered) {
-                val endpoints = (0 until intf.endpointCount).map(intf::getEndpoint)
-                fun endpoint(type: Int, direction: Int): UsbEndpoint? = endpoints.firstOrNull {
-                    it.type == type && it.direction == direction && it.maxPacketSize in 1..1024
+        fun open(device: UsbDevice, connection: UsbDeviceConnection, profile: UsbBluetoothHardware.Profile): UsbBtHci {
+            if (connection.fileDescriptor < 0) throw IOException("USB 蓝牙设备文件未打开")
+            if (!profile.knownCm591 && Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+                val raw = connection.rawDescriptors
+                val control = profile.pipes.single().control
+                if (raw == null || LegacyUsbDescriptors.alternateSetting(raw, control) != 0) {
+                    throw IOException("无法确认标准 HCI 接口处于默认备用设置，未接管")
                 }
-                val event = endpoint(UsbConstants.USB_ENDPOINT_XFER_INT, UsbConstants.USB_DIR_IN) ?: continue
-                val aclIn = endpoint(UsbConstants.USB_ENDPOINT_XFER_BULK, UsbConstants.USB_DIR_IN) ?: continue
-                val aclOut = endpoint(UsbConstants.USB_ENDPOINT_XFER_BULK, UsbConstants.USB_DIR_OUT) ?: continue
-                if (!connection.claimInterface(intf, true)) continue
+            }
+            for (pipes in profile.pipes) {
+                val intf = device.getInterface(pipes.control.index)
+                val event = intf.getEndpoint(pipes.eventIn.index)
+                val aclIn = intf.getEndpoint(pipes.aclIn.index)
+                val aclOut = intf.getEndpoint(pipes.aclOut.index)
+                // 已支持的 CM591 沿用原策略；新识别的棒不从系统驱动手里强抢接口。
+                if (!connection.claimInterface(intf, profile.knownCm591)) continue
                 return try {
                     Log.i(TAG, "USB Bluetooth interface=${intf.id} event=${event.address}/${event.maxPacketSize}" +
                         " aclIn=${aclIn.address}/${aclIn.maxPacketSize} aclOut=${aclOut.address}/${aclOut.maxPacketSize}")
-                    UsbBtHci(connection, intf, event, aclIn, aclOut)
+                    UsbBtHci(connection, intf, event, aclIn, aclOut, verifyClassicPairing = !profile.knownCm591)
                 } catch (error: Exception) {
                     runCatching { connection.releaseInterface(intf) }
-                    Log.w(TAG, "Unable to start the HCI USB reader", error)
-                    null
+                    throw IOException("无法启动 USB 蓝牙 HCI 读写", error)
                 }
             }
-            return null
+            throw IOException(if (profile.knownCm591) "无法占用 CM591 的 HCI 接口" else "无法使用标准 HCI 接口（可能已被系统占用，未强制接管）")
         }
     }
 
@@ -94,7 +94,7 @@ internal class UsbBtHci private constructor(
         writeCommand = { payload, timeoutMs ->
             usbTransfer {
                 connection.controlTransfer(
-                    HciProtocol.USB_BT_REQ_TYPE_CLASS_INTERFACE_OUT, HciProtocol.USB_BT_CONTROL_REQUEST,
+                    HciProtocol.USB_BT_REQ_TYPE_CLASS_DEVICE_OUT, HciProtocol.USB_BT_CONTROL_REQUEST,
                     0, btInterface.id, payload, payload.size, bounded(timeoutMs),
                 )
             }
@@ -189,9 +189,21 @@ internal class UsbBtHci private constructor(
             }
         }
 
+        if (cancelled()) throw IOException("USB 蓝牙初始化已停止")
         var reset = sendCommand(HciProtocol.OP_RESET)
         repeat(2) { if (reset is HciResult.Failed && !cancelled()) reset = sendCommand(HciProtocol.OP_RESET) }
-        (reset as? HciResult.Failed)?.let { throw IOException("HCI Reset：${it.reason}") }
+        (reset as? HciResult.Failed)?.let {
+            val note = if (verifyClassicPairing) "；通用模式仅支持能直接启动的控制器，不加载厂商固件" else ""
+            throw IOException("HCI Reset：${it.reason}$note")
+        }
+        if (verifyClassicPairing) {
+            when (HciProtocol.classicPairing(command("读取蓝牙能力", HciProtocol.OP_READ_LOCAL_FEATURES))) {
+                HciProtocol.ClassicPairing.CLASSIC_WITH_SSP -> log("标准 HCI 已确认支持经典蓝牙（BR/EDR）和安全简易配对（SSP）")
+                HciProtocol.ClassicPairing.LE_ONLY -> throw IOException("此控制器不支持经典蓝牙（BR/EDR），不能用于 HiCar 扫码连接")
+                HciProtocol.ClassicPairing.NO_SSP -> throw IOException("此控制器不支持安全简易配对（SSP），当前 USB 蓝牙模式不能使用")
+                null -> throw IOException("USB 蓝牙棒返回的 HCI 能力响应不完整")
+            }
+        }
         command("关闭蓝牙扫描", HciProtocol.OP_WRITE_SCAN_ENABLE, byteArrayOf(HciProtocol.SCAN_DISABLED.toByte()))
         val version = command("读取控制器版本", HciProtocol.OP_READ_LOCAL_VERSION)
         val hciVersion = version.getOrNull(1)?.toInt()?.and(255)

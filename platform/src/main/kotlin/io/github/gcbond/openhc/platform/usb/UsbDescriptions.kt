@@ -10,6 +10,8 @@ data class UsbDeviceDescription(
     val deviceClass: Int,
     /** 按 `UsbDevice.getInterface(i)` 的顺序；同一个接口的每个备用设置各占一项。 */
     val interfaces: List<UsbInterfaceDescription>,
+    val deviceSubclass: Int = 0,
+    val deviceProtocol: Int = 0,
 )
 
 data class UsbInterfaceDescription(

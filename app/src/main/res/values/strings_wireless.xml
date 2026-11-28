@@ -75,7 +75,7 @@
     <string name="wireless_notification_scan_text">请用手机扫描车机屏幕上的二维码</string>
     <string name="wireless_notification_connecting">OpenHC 正在无线连接手机</string>
     <string name="settings_usb_bluetooth">USB 蓝牙棒（实验）</string>
-    <string name="settings_usb_bluetooth_hint">CM591（10D7:B012） · 手动扫码</string>
+    <string name="settings_usb_bluetooth_hint">CM591 或可用的标准 HCI 经典蓝牙棒 · 手动扫码</string>
     <string name="wireless_address_used_usb">USB 蓝牙地址：%1$s</string>
     <string name="wireless_auto_hold_usb_manual">USB 蓝牙模式：仅手动连接</string>
 </resources>

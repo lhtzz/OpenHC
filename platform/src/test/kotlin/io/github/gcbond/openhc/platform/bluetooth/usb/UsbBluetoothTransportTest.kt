@@ -14,14 +14,6 @@ import kotlin.test.assertTrue
 
 class UsbBluetoothTransportTest {
     @Test
-    fun onlyTheExplicitlySupportedControllerIsSelected() {
-        assertTrue(UsbBluetoothSession.supports(0x10d7, 0xb012))
-        assertFalse(UsbBluetoothSession.supports(0x10d7, 0xb013))
-        assertFalse(UsbBluetoothSession.supports(0x0bda, 0x8771))
-        assertFalse(UsbBluetoothSession.supports(0x12d1, 0x107e)) // a wired phone, not a dongle
-    }
-
-    @Test
     fun readsControllerAddressAndReassemblesUsbPacketsWithoutWaitingForAZlp() {
         val result = bytes(0, 0x91, 0x82, 0x73, 0x64, 0x55, 0x10)
         assertEquals("10:55:64:73:82:91", HciProtocol.parseBdAddr(result))
