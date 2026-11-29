@@ -2,7 +2,6 @@ package io.github.gcbond.openhc.ui
 
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
-import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -1057,28 +1056,7 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
     }
 
     private fun openDiagnosticLog() {
-        val text = context.textView(diagnosticLogText(), sizeSp = 11f, color = palette.text).apply {
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextIsSelectable(true)
-        }
-        val scroll = ScrollView(context).apply {
-            setPadding(context.dp(12f), context.dp(8f), context.dp(12f), context.dp(8f))
-            addView(text)
-        }
-        val dialog = AlertDialog.Builder(menu.platformContext)
-            .setTitle(R.string.settings_log_open)
-            .setMessage(context.getString(R.string.settings_log_path, io.github.gcbond.openhc.settings.DiagnosticLog.location()))
-            .setView(scroll)
-            .setNeutralButton(R.string.log_clear, null)
-            .setPositiveButton(android.R.string.ok, null)
-            .setNegativeButton(R.string.log_export) { _, _ -> exportDiagnosticLog() }
-            .show()
-        dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
-            confirmClearDiagnosticLog {
-                text.text = diagnosticLogText()
-                scroll.scrollTo(0, 0)
-            }
-        }
+        showDiagnosticLogDialog(menu, DiagnosticLog.location(), ::diagnosticLogText, ::exportDiagnosticLog, ::confirmClearDiagnosticLog)
     }
 
     // ---------- 补全蓝牙配对对话框 ----------

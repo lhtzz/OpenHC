@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.widget.ImageView
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
+import com.google.zxing.WriterException
 import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
@@ -49,4 +50,34 @@ internal object QrCodes {
 
     /** 不透明白（ARGB 0xFFFFFFFF）。 */
     private const val WHITE = -1
+}
+
+/** 配对 UI 的缓存。编码失败不退出应用，同一个码失败后也不会随着 UI 刷新一直写日志。 */
+internal class QrRenderCache<T : Any>(
+    private val build: (String, Int) -> T,
+    private val onFailure: (Throwable) -> Unit,
+) {
+    private class Entry<T>(val payload: String, val size: Int, val image: T?)
+    private var entry: Entry<T>? = null
+
+    fun image(payload: String, size: Int): T? {
+        entry?.let { if (it.payload == payload && (it.image == null || it.size == size)) return it.image }
+        val result = try {
+            build(payload, size)
+        } catch (error: LinkageError) {
+            // API 16/17 上缺类或依赖初始化失败；留着停止按钮和故障说明，而不是让主线程崩溃。
+            onFailure(error)
+            null
+        } catch (error: WriterException) {
+            onFailure(error)
+            null
+        } catch (error: IllegalArgumentException) {
+            onFailure(error)
+            null
+        }
+        entry = Entry(payload, size, result)
+        return result
+    }
+
+    fun clear() { entry = null }
 }

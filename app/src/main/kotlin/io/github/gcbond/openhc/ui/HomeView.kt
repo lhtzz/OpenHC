@@ -19,7 +19,9 @@ import io.github.gcbond.openhc.connection.ConnectionUiState
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.Step
+import io.github.gcbond.openhc.settings.DiagnosticLog
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.settings.diagnosticStack
 import io.github.gcbond.openhc.wireless.AutoHold
 import io.github.gcbond.openhc.wireless.WirelessNotice
 import io.github.gcbond.openhc.wireless.WirelessPhase
@@ -56,9 +58,11 @@ internal class HomeView(private val menu: MenuContext) : ScrollView(menu) {
     private var draw: ((MenuLayout) -> Unit)? = null
     private var lastLayout: MenuLayout? = null
     private var shownCard: HomeCard? = null
-    private var qrCache: CachedQr? = null
+    private val qrCache = QrRenderCache<Bitmap>(
+        build = { payload, size -> QrCodes.bitmap(payload, size) },
+        onFailure = { error -> DiagnosticLog.log("OpenHC-QR", "生成配对二维码失败（仅记录堆栈）：\n${diagnosticStack(error)}") },
+    )
 
-    private data class CachedQr(val value: String, val size: Int, val bitmap: Bitmap)
     private data class Action(val label: Int, val primary: Boolean = false, val enabled: Boolean = true, val run: () -> Unit)
 
     init {
@@ -111,7 +115,7 @@ internal class HomeView(private val menu: MenuContext) : ScrollView(menu) {
         val card = HomeCardPolicy.select(wired.phase, wireless.phase, wireless.qrCode != null, prefs.usbBluetooth)
         if (card != shownCard) scrollTo(0, 0)
         shownCard = card
-        if (card != HomeCard.SCAN) qrCache = null
+        if (card != HomeCard.SCAN) qrCache.clear()
 
         setBackgroundColor(palette.background)
         val side = context.dp(layout.side)
@@ -276,12 +280,15 @@ internal class HomeView(private val menu: MenuContext) : ScrollView(menu) {
     private fun scanContent(state: WirelessUiState, qr: String, actions: WirelessActions, layout: MenuLayout): View {
         val qrDp = layout.qrSize()
         val qrPx = context.dp(qrDp).coerceAtLeast(1)
-        val cached = qrCache?.takeIf { it.size == qrPx && it.value == qr }
-            ?: CachedQr(qr, qrPx, QrCodes.bitmap(qr, qrPx)).also { qrCache = it }
+        val bitmap = qrCache.image(qr, qrPx) ?: return context.column().apply {
+            addBlock(heading(context.getString(R.string.home_qr_failed_title), layout, warn = true))
+            addBlock(banner(context.getString(R.string.home_qr_failed_hint)), top = 12f)
+            addBlock(actionBar(listOf(Action(R.string.action_stop, run = actions.onStop)), layout.cardWidth), top = layout.gap)
+        }
         val code = context.column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
             addView(ImageView(context).apply {
-                setImageBitmap(cached.bitmap)
+                setImageBitmap(bitmap)
                 setBackgroundColor(Color.WHITE)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = context.getString(R.string.home_qr_description)
