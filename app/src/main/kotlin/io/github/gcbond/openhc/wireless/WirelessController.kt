@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.startup.BootStartPolicy
 import io.github.gcbond.openhc.startup.BootStart
+import io.github.gcbond.openhc.startup.UsbBootDiscoveryPolicy
 import io.github.gcbond.openhc.OpenHcApp
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.audio.AudioOutput
@@ -61,6 +62,7 @@ import io.github.gcbond.openhc.settings.DiagnosticLog
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.WirelessNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.trust.ConnectionTrust
 import io.github.gcbond.openhc.trust.FileTrustStore
 import io.github.gcbond.openhc.trust.TrustStoreCorruptException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -135,8 +137,8 @@ class WirelessController(
     private val worker = HandlerThread("OpenHC-Wireless").also { it.start() }
     private val handler = Handler(worker.looper)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val trustDir by lazy { io.github.gcbond.openhc.compat.Compat.noBackupDir(app, TRUST_DIR) }
-    private val usbTrustDir by lazy { io.github.gcbond.openhc.compat.Compat.noBackupDir(app, USB_TRUST_DIR) }
+    private val trustDir by lazy { ConnectionTrust.directory(app, usbBluetooth = false) }
+    private val usbTrustDir by lazy { ConnectionTrust.directory(app, usbBluetooth = true) }
 
     private val mutableState = MutableStateFlow(WirelessUiState())
 
@@ -169,8 +171,12 @@ class WirelessController(
     /** 有线要不要因为无线而不开始：扫码等待里手机还没连上时不挡（有线来了就让出）。 */
     val blocksWired: Boolean get() = ReconnectPolicy.blocksWired(state.value)
 
-    /** 真插线时只让无线接到手机之前的等待让位。 */
-    internal val phoneOnWireless: Boolean get() = ReconnectPolicy.blocksWired(state.value, plugged = true)
+    /** 已接到无线手机就保护现有会话；监听即时标记也覆盖界面状态还没更新的时刻。 */
+    internal val phoneOnWireless: Boolean
+        get() = inputTarget?.phoneArrival?.phoneConnected == true || ReconnectPolicy.blocksWired(state.value, plugged = true)
+
+    /** NoDisplay 接入后可能还在冷启动缓冲：前台服务已经保活，未开始蓝牙监听/发现。 */
+    internal val usbColdBootPending: Boolean get() = inputTarget?.coldBootStart != null
 
     /** 自动回连排着下一次等待（两次等待之间）：前台服务的通知据此显示「正在等已配对的手机回连」。 */
     @Volatile
@@ -188,6 +194,9 @@ class WirelessController(
 
     private var attempt: Attempt? = null
     private var usbPreparation: UsbPreparation? = null
+    private val usbDiscoveryGate = UsbBootDiscoveryPolicy.Gate()
+    private var usbBootProbe: Runnable? = null
+    private var usbBootRetryBudget: UsbBootDiscoveryPolicy.RetryBudget? = null
     // 从收到插线接管请求到有线处理结束，新无线请求不得占用资源。
     private var cableHandoffActive = false
     private var pendingCableStart: (() -> Unit)? = null
@@ -249,6 +258,8 @@ class WirelessController(
      */
     fun start() = post {
         if (attempt != null || usbPreparation != null) return@post
+        usbDiscoveryGate.consume()
+        cancelUsbBootProbe()
         cancelAutoRetry()
         begin(Kind.MANUAL, dial = if (wirelessPrefs.usbBluetooth) null else manualDialTarget())
     }
@@ -267,8 +278,11 @@ class WirelessController(
 
     /** 「停止」：按顺序收尾。之后这次蓝牙连接里不再自动拨（手机蓝牙重新连上车机时再拨）。 */
     fun stop() = post {
+        usbDiscoveryGate.consume()
+        cancelUsbBootProbe()
+        cancelAutoRetry()
+        userStopped = true
         usbPreparation?.let {
-            userStopped = true
             stopUsbPreparation(it)
             return@post
         }
@@ -279,7 +293,6 @@ class WirelessController(
             return@post
         }
         Log.i(TAG, "用户停止第 ${current.id} 次无线连接")
-        userStopped = true
         current.stopReason = StopReason.USER
         current.causes.onUserStop()
         teardown(current)
@@ -287,6 +300,7 @@ class WirelessController(
 
     /** 界面回到前台（含开机自动打开）：「自动连接手机」开着就拨最近连成功的那台（一次蓝牙连接只拨一次）。 */
     fun onAppForeground() = post {
+        scheduleUsbDiscovery(UsbBootDiscoveryPolicy.Trigger.APP_FOREGROUND)
         dialFromUi("界面回到前台")
         // 在后台申请热点会被系统拒绝：回到前台时补一次（已经开着或在申请时什么都不做）。
         if (hotspotStandby) warmHotspot()
@@ -300,6 +314,91 @@ class WirelessController(
         refreshIdleStatus("开机静默连接")
     }
 
+    /** 由系统开机广播或已获授权的 CM591 接入入口提示；不请求 USB 权限。 */
+    internal fun onUsbDiscoveryTrigger(trigger: UsbBootDiscoveryPolicy.Trigger) = post {
+        if (trigger == UsbBootDiscoveryPolicy.Trigger.USB_DEFAULT_GRANT && allowsUsbDiscoveryTrigger(trigger)) {
+            // 若开机广播先到了，已经授权的接入事件可立即唤醒正在等枚举的检查，不用再等下一轮轮询。
+            usbBootProbe?.let {
+                handler.removeCallbacks(it)
+                it.run()
+                return@post
+            }
+        }
+        scheduleUsbDiscovery(trigger)
+    }
+
+    private fun allowsUsbDiscoveryTrigger(trigger: UsbBootDiscoveryPolicy.Trigger): Boolean =
+        UsbBootDiscoveryPolicy.acceptsTrigger(trigger, BootStart.isEnabled(app), SystemClock.elapsedRealtime())
+
+    private fun scheduleUsbDiscovery(trigger: UsbBootDiscoveryPolicy.Trigger) {
+        if (!BootStart.usbDiscoveryWanted(app) || usbBootProbe != null || attempt != null || usbPreparation != null || autoRetry != null) return
+        if (!usbDiscoveryGate.takeProbe(trigger)) return
+        val prefix = "CM591 发现（${trigger.label}）"
+        if (!allowsUsbDiscoveryTrigger(trigger)) {
+            DiagnosticLog.log(TAG, "$prefix 跳过：开机后 ${SystemClock.elapsedRealtime() / 1_000} 秒，" +
+                "开机打开=${BootStart.isEnabled(app)}，静默=${BootStart.isSilent(app)}；打开应用后可补启动")
+            return
+        }
+        if (!File(usbTrustDir, FileTrustStore.FILE_NAME).isFile) {
+            DiagnosticLog.log(TAG, "$prefix 跳过：没有 USB 蓝牙的 HiCar 配对记录，请先扫码投屏一次")
+            return
+        }
+        val startedAt = SystemClock.elapsedRealtime()
+        val deadline = startedAt + UsbBootDiscoveryPolicy.USB_READY_WAIT_MS
+        val probe = object : Runnable {
+            override fun run() = post {
+                if (usbBootProbe !== this) return@post
+                if (!BootStart.usbDiscoveryWanted(app) || !allowsUsbDiscoveryTrigger(trigger) || attempt != null || usbPreparation != null) {
+                    cancelUsbBootProbe()
+                    return@post
+                }
+                if (!usbDiscoveryHasFreeSlot()) {
+                    cancelUsbBootProbe()
+                    DiagnosticLog.log(TAG, "$prefix 让给有线连接")
+                    return@post
+                }
+                val status = UsbBluetoothSession.cm591Availability(app)
+                when {
+                    status == UsbBluetoothSession.Cm591Availability.READY -> {
+                        cancelUsbBootProbe()
+                        usbDiscoveryGate.consume()
+                        val now = SystemClock.elapsedRealtime()
+                        DiagnosticLog.log(TAG, "$prefix：CM591 已获系统授权（检查用时 ${now - startedAt}ms），准备发现会话")
+                        begin(Kind.USB_BOOT)
+                    }
+                    UsbBootDiscoveryPolicy.shouldRecheck(SystemClock.elapsedRealtime(), deadline) ->
+                        handler.postDelayed(this, UsbBootDiscoveryPolicy.USB_RECHECK_MS)
+                    else -> {
+                        cancelUsbBootProbe()
+                        DiagnosticLog.log(TAG, "$prefix 跳过：${status.description}；请手动开始无线连接")
+                    }
+                }
+            }
+        }
+        usbBootProbe = probe
+        DiagnosticLog.log(TAG, "$prefix：检查枚举和系统授权（不弹框）")
+        // 系统默认 USB 入口通常已经授权；立即尝试，不固定等 900ms。还没好时才按节奏重查。
+        probe.run()
+    }
+
+    private fun usbDiscoveryHasFreeSlot(): Boolean =
+        !phoneOnCable() && !cableHandoffActive && (!wiredActive() || wiredWaitingForPhone())
+
+    internal fun onUsbDiscoverySettingsChanged() = post { stopDisabledUsbDiscovery() }
+
+    private fun stopDisabledUsbDiscovery() {
+        if (BootStart.usbDiscoveryWanted(app)) return
+        cancelUsbBootProbe()
+        if (cancelAutoRetry()) refreshIdleStatus("关闭了 CM591 开机发现")
+        usbPreparation?.takeIf { it.kind == Kind.USB_BOOT }?.let { stopUsbPreparation(it) }
+        val current = attempt?.takeIf { it.kind == Kind.USB_BOOT && !it.tearingDown } ?: return
+        if (!current.phoneArrival.tryYield()) return // 设置更改不打断已接到的手机。
+        current.stopReason = StopReason.AUTO_OFF
+        current.causes.onUserStop()
+        apply(WirelessSignal.StopRequested)
+        teardown(current)
+    }
+
     /** 有线的状态变了（主线程回调转来）：有线开始时让出扫码等待；有线停下后接着拨等着的手机，或更新空闲说明。 */
     fun onWiredChanged() = post {
         val active = wiredActive()
@@ -307,6 +406,7 @@ class WirelessController(
         if (active == lastWiredActive) return@post
         lastWiredActive = active
         if (active) {
+            cancelAutoRetry()
             usbPreparation?.let { if (it.session != null) stopUsbPreparation(it, WirelessNotice.WiredActive) }
             yieldAutoWaiting("有线连接开始了")
             if (attempt == null) {
@@ -325,28 +425,38 @@ class WirelessController(
         }
     }
 
-    /** 有线马上要开始：手机还没连上的等待先让出；有线没真的开始（例如没给授权）时过一会儿回到等待。 */
-    fun yieldToWired() = post {
-        yieldAutoWaiting("有线要开始")
+    /** 手动开始或开机等线只接管自动等待，且要等 USB HCI/信任库连同旧的会话一起收好。 */
+    internal fun yieldToWired(start: (() -> Unit) -> Unit) = post {
+        if (cableHandoffActive || blocksWired) return@post
+        handoffCable(start, "有线要开始", consumeDiscovery = false)
     }
 
-    /** 真插线可以接管尚未接到手机的无线等待，等蓝牙（含 USB 棒）收好后再开始。 */
+    /** 真插线可以接管任何尚未接到手机的无线等待。 */
     internal fun yieldToPluggedCable(start: (() -> Unit) -> Unit) = post {
         // 拿权限期间可能已经拔线，或者无线已经接到手机。两种情况都不打断无线。
         if (cableHandoffActive || !ReconnectPolicy.mayTakeOverWithCable(state.value, phoneOnCable())) return@post
+        handoffCable(start, "插上了手机", consumeDiscovery = true)
+    }
+
+    private fun handoffCable(start: (() -> Unit) -> Unit, why: String, consumeDiscovery: Boolean) {
         val waiting = attempt?.takeUnless { it.tearingDown }
-        if (waiting != null && !waiting.phoneArrival.tryYield()) return@post
+        if (waiting != null && !waiting.phoneArrival.tryYield()) return
         cableHandoffActive = true
         pendingCableStart = { start { post { cableHandoffActive = false } } }
+        if (consumeDiscovery) usbDiscoveryGate.consume()
+        cancelUsbBootProbe()
         cancelAutoRetry()
         pendingAfterWired = null
         usbPreparation?.let { stopUsbPreparation(it) }
-        waiting?.let { yieldWaiting(it, "插上了手机") }
+        waiting?.let { yieldWaiting(it, why) }
     }
 
     /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样看要不要拨。 */
     fun onSettingsClosed() = post {
-        if (attempt == null) dialFromUi("从设置页回来")
+        if (attempt == null) {
+            scheduleUsbDiscovery(UsbBootDiscoveryPolicy.Trigger.APP_FOREGROUND)
+            dialFromUi("从设置页回来")
+        }
     }
 
     /** 设置里切了「只用数据线连接」：开 → 手机还没连上的无线（等扫码、在拨）立刻停，之后不做无线；关 → 刷新空闲说明。 */
@@ -357,6 +467,7 @@ class WirelessController(
             refreshIdleStatus("关掉了只用数据线连接")
             return@post
         }
+        cancelUsbBootProbe()
         usbPreparation?.let {
             stopUsbPreparation(it)
             return@post
@@ -379,7 +490,10 @@ class WirelessController(
     fun onUsbBluetoothChanged() = post {
         syncBluetoothReceiver()
         cancelAutoRetry()
-        if (!wirelessPrefs.usbBluetooth) usbPreparation?.let { stopUsbPreparation(it) }
+        if (!wirelessPrefs.usbBluetooth) {
+            stopDisabledUsbDiscovery()
+            usbPreparation?.let { stopUsbPreparation(it) }
+        }
         if (attempt == null && usbPreparation == null) apply(WirelessSignal.Blocked(null))
         refreshIdleStatus("切换无线蓝牙方式")
     }
@@ -407,7 +521,7 @@ class WirelessController(
 
     /** 用户确认清除损坏的配对记录：把文件改名留存，然后重新开始。 */
     fun resetTrustStoreAndStart() = post {
-        if (attempt != null || usbPreparation != null) return@post
+        if (attempt != null || usbPreparation != null || cableHandoffActive || wiredActive()) return@post
         val notice = state.value.notice as? WirelessNotice.TrustStoreCorrupt ?: return@post
         if (notice.usbBluetooth != wirelessPrefs.usbBluetooth) return@post
         val dir = if (notice.usbBluetooth) usbTrustDir else trustDir
@@ -458,7 +572,7 @@ class WirelessController(
         val current = attempt
         if (current == null) {
             if (automatic) setAutoHold(AutoHold.FOREGROUND_UNAVAILABLE) else block(WirelessNotice.StartFailed(message))
-        } else if (current.kind == Kind.AUTO) {
+        } else if (current.kind.automaticListener) {
             Log.w(TAG, "前台服务起不来（$message），放弃这次等待，界面回到前台时再试")
             current.stopReason = StopReason.SERVICE_GONE
             current.causes.onUserStop()
@@ -502,10 +616,14 @@ class WirelessController(
         usb: UsbReady? = null,
     ) {
         if (cableHandoffActive || attempt != null || (usbPreparation != null && usb == null)) return
+        if (kind == Kind.USB_BOOT && !BootStart.usbDiscoveryWanted(app)) {
+            usbPreparation?.let { stopUsbPreparation(it) }
+            return
+        }
         userStopped = false
         if (wirelessPrefs.wiredOnly) return blocked(kind, WirelessNotice.WiredOnly, AutoHold.WIRED_ONLY)
         val useUsb = wirelessPrefs.usbBluetooth
-        if (useUsb && kind != Kind.MANUAL) {
+        if (useUsb && kind != Kind.MANUAL && kind != Kind.USB_BOOT) {
             setAutoHold(AutoHold.USB_MANUAL)
             if (resumeWiredAfter && !wiredActive()) resumeWiredWaiting()
             return
@@ -536,7 +654,7 @@ class WirelessController(
             return blocked(kind, WirelessNotice.StartFailed(CAR_HOTSPOT_MISSING), AutoHold.START_FAILED)
         }
         if (useUsb && usb == null) {
-            prepareUsbBluetooth(identity.host.deviceName, waitForWired = canPauseWired)
+            prepareUsbBluetooth(kind, identity.host.deviceName, waitForWired = canPauseWired, resumeWiredAfter = resumeWiredAfter)
             return
         }
         val adapter = if (usb == null) {
@@ -594,8 +712,9 @@ class WirelessController(
                 supportsUsb = true,
                 touchInput = true,
                 mediaKeyInput = MediaKeyPreferences(app).enabled,
-                timeouts = WirelessNetworkPlan.timeouts(),
+                timeouts = WirelessNetworkPlan.timeouts(legacyUsbBluetooth = usb != null && sdk in 16..17, carHotspot = carHotspot != null),
                 audio = audio,
+                trustedReconnectOnly = kind == Kind.USB_BOOT,
             )
         } catch (e: IllegalArgumentException) {
             return blocked(kind, WirelessNotice.StartFailed("配置不合法：${e.message}"), AutoHold.START_FAILED)
@@ -615,14 +734,23 @@ class WirelessController(
         // 点「开始」顺带拨的也记进拨号规则：自动拨号不再叠着拨这台手机。
         (reconnect ?: dial)?.let { triggers.commitDial(it.address, SystemClock.elapsedRealtime()) }
         inputTarget = current
+        val trigger = when (kind) {
+            Kind.AUTO -> "等已配对的手机回连"
+            Kind.USB_BOOT -> "CM591 自动发现"
+            Kind.RECONNECT -> "车机主动回连"
+            Kind.MANUAL -> "用户开始"
+        }
+        val beaconDescription = if (kind == Kind.USB_BOOT) "待 USB BLE 广播" else beacon?.let {
+            "开（重新发布 ${it.republishMillis / 1000} 秒，GATT ${if (it.gatt) "开" else "关"}${if (it.declareRandomAddress) "，声明随机地址" else ""}）"
+        } ?: "不发"
         DiagnosticLog.log(
             TAG,
-            "第 ${current.id} 次无线连接（${when (kind) { Kind.AUTO -> "等已配对的手机回连"; Kind.RECONNECT -> "车机主动回连"; Kind.MANUAL -> "用户开始" }}）：" +
+            "第 ${current.id} 次无线连接（$trigger）：" +
                 "蓝牙地址来源 ${bluetooth.source}，deviceId ${config.deviceId.take(4)}…，" +
                 "画布 ${display.width}x${display.height}@${display.fps} dpi ${display.dpi}，系统 ${Build.VERSION.SDK_INT}，$wifi，" +
                 "已配对手机 ${trustStore.peerCount} 台，声音 ${audio ?: "关"}，" +
                 "手机加入的网络 ${if (carHotspot != null) "车机自带热点（$carHotspot）" else "本地热点"}，" +
-                "广播 ${beacon?.let { "开（重新发布 ${it.republishMillis / 1000} 秒，GATT ${if (it.gatt) "开" else "关"}${if (it.declareRandomAddress) "，声明随机地址" else ""}）" } ?: "不发"}",
+                "广播 $beaconDescription",
         )
         DiagnosticLog.log(TAG, "第 ${current.id} 次无线连接的清晰度：${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}")
         // 蓝牙的现状一起记下来：开监听失败时（安卓 4.4 上只报「Error: -1」）要靠这几项判断是权限、多用户还是协议栈不支持。
@@ -634,12 +762,40 @@ class WirelessController(
             WirelessSignal.AttemptStarted(
                 current.id,
                 addressMismatch,
-                autoReconnect = kind == Kind.AUTO,
+                autoReconnect = kind.automaticListener,
                 bluetoothAddress = address,
                 bluetoothSource = bluetooth.source,
                 usingCarHotspot = carHotspot != null,
             ),
         )
+        startRunnerWhenReady(current)
+    }
+
+    /** 先初始化 HCI 但暂不启用经典蓝牙扫描或 BLE，避免手机已开始计时、车机才去等冷启动。 */
+    private fun startRunnerWhenReady(current: Attempt) {
+        if (current !== attempt || current.tearingDown) return
+        val now = SystemClock.elapsedRealtime()
+        val automatic = current.kind == Kind.USB_BOOT
+        if (automatic) {
+            if (!BootStart.usbDiscoveryWanted(app)) return stopDisabledUsbDiscovery()
+            if (cableHandoffActive || wiredActive() || phoneOnCable()) {
+                if (current.phoneArrival.tryYield()) endUsbDiscovery(current, "检测到手机插线或有线连接，取消 CM591 自动发现")
+                return
+            }
+        }
+        val remaining = UsbBootDiscoveryPolicy.coldBootDelayMs(now, automatic)
+        if (remaining > 0) {
+            val task = Runnable { post { startRunnerWhenReady(current) } }
+            current.coldBootStart = task
+            DiagnosticLog.log(TAG, "[${current.id}] CM591 冷启动缓冲：已开机 ${now}ms，再等 ${remaining}ms 开始经典蓝牙监听和 BLE 发现")
+            handler.postDelayed(task, remaining)
+            return
+        }
+        current.coldBootStart = null
+        if (automatic) {
+            if (usbBootRetryBudget == null) usbBootRetryBudget = UsbBootDiscoveryPolicy.RetryBudget(now)
+            DiagnosticLog.log(TAG, "[${current.id}] CM591 开始自动发现（开机后 ${now}ms）")
+        }
         current.runner.start()
         watchTermination(current)
     }
@@ -653,16 +809,22 @@ class WirelessController(
         return choice
     }
 
-    private fun prepareUsbBluetooth(name: String, waitForWired: Boolean) {
-        val pending = UsbPreparation(++attemptCounter, name, waitForWired)
+    private fun prepareUsbBluetooth(kind: Kind, name: String, waitForWired: Boolean, resumeWiredAfter: Boolean) {
+        val pending = UsbPreparation(++attemptCounter, kind, name, waitForWired).also { it.resumeWiredAfter = resumeWiredAfter }
         usbPreparation = pending
-        apply(WirelessSignal.AttemptStarted(pending.id, bluetoothSource = BluetoothSource.USB_ADAPTER))
+        apply(
+            WirelessSignal.AttemptStarted(
+                pending.id,
+                autoReconnect = kind.automaticListener,
+                bluetoothSource = BluetoothSource.USB_ADAPTER,
+            ),
+        )
         if (!waitForWired) return continueUsbPreparation(pending)
         pauseWiredForUsbBluetooth { paused ->
             post {
                 if (usbPreparation !== pending) return@post
                 pending.waitingForDecision = false
-                pending.resumeWiredAfter = paused
+                pending.resumeWiredAfter = pending.resumeWiredAfter || paused
                 if (paused || pending.closing) continueUsbPreparation(pending)
                 else stopUsbPreparation(pending, WirelessNotice.WiredActive)
             }
@@ -674,17 +836,22 @@ class WirelessController(
         if (pending.session != null || pending.waitingForDecision || (pending.resumeWiredAfter && wiredActive())) return
         if (pending.closing) return finishUsbPreparation(pending, pending.notice)
         if (!wirelessPrefs.usbBluetooth || wirelessPrefs.wiredOnly) return stopUsbPreparation(pending)
+        if (pending.kind == Kind.USB_BOOT && !BootStart.usbDiscoveryWanted(app)) {
+            return stopUsbPreparation(pending)
+        }
         if (wiredActive() || phoneOnCable()) return stopUsbPreparation(pending, WirelessNotice.WiredActive)
         val usb = UsbBluetoothSession(app, pending.bluetoothName, object : UsbBluetoothSession.Callback {
             override fun onReady(source: UsbBluetoothSession, address: String) = post {
                 if (usbPreparation !== pending || pending.closing || source.isTerminated) return@post
-                begin(Kind.MANUAL, usb = UsbReady(source, address))
+                begin(pending.kind, usb = UsbReady(source, address))
             }
 
             override fun onClosed(source: UsbBluetoothSession, problem: String?) = post {
                 onUsbBluetoothClosed(pending, source, problem)
             }
-        }) { DiagnosticLog.log("OpenHC-UsbBluetooth", "[${pending.id}] $it") }
+        }, bootDiscovery = pending.kind == Kind.USB_BOOT) {
+            DiagnosticLog.log("OpenHC-UsbBluetooth", "[${pending.id}] $it")
+        }
         pending.session = usb
         usb.start()
     }
@@ -706,7 +873,8 @@ class WirelessController(
         usbPreparation = null
         if (notice == null) apply(WirelessSignal.AttemptFinished(WirelessEndCause.UserStop)) else block(notice)
         refreshIdleStatus("USB 蓝牙准备结束")
-        if (!cableHandoffActive && pending.resumeWiredAfter && !wiredActive()) resumeWiredWaiting()
+        if (pending.kind == Kind.USB_BOOT) usbBootRetryBudget = null
+        restoreWiredAfterWireless(pending.resumeWiredAfter, pending.kind == Kind.USB_BOOT && notice != null)
     }
 
     private fun onUsbBluetoothClosed(pending: UsbPreparation, source: UsbBluetoothSession, problem: String?) {
@@ -736,7 +904,7 @@ class WirelessController(
 
     /** 开始不了：用户开始的显示原因；自动进入的只记日志、界面上一行说明。 */
     private fun blocked(kind: Kind, notice: WirelessNotice, hold: AutoHold) {
-        if (kind == Kind.MANUAL) return block(notice)
+        if (kind == Kind.MANUAL || kind == Kind.USB_BOOT) return block(notice)
         Log.i(TAG, "自动回连这次不进入等待：$hold（$notice）")
         setAutoHold(hold)
         releaseForeground()
@@ -744,7 +912,7 @@ class WirelessController(
 
     /**
      * 这次连接发不发广播、怎么发：被动等待或用户开始扫码时发，没配对或删过车机的手机可通过「发现车机」提醒连接；
-     * 车机主动回连不发。USB 蓝牙棒没有系统 BluetoothAdapter，因此仍只扫码、不发 BLE 广播。还要有 Android 5.0+、广播权限和车机支持。
+     * 车机主动回连不发。这个入口只管系统蓝牙，要求 Android 5.0+、广播权限及车机支持；USB 的开机发现独立处理。
      */
     private fun beaconPlan(kind: Kind, adapter: BluetoothAdapter): ReconnectBeacon.Options? {
         // 经典蓝牙扫码不依赖 BLE；老系统也不加载 API 21 才有的广告组件。
@@ -770,7 +938,7 @@ class WirelessController(
 
     /** 更新空闲时的一行说明（「自动连接手机」能不能起作用）；没有连接时退出前台。 */
     private fun refreshIdleStatus(why: String) {
-        if (attempt != null || usbPreparation != null) return
+        if (attempt != null || usbPreparation != null || autoRetry != null) return
         lastWiredActive = wiredActive()
         var hold = when {
             wirelessPrefs.wiredOnly -> AutoHold.WIRED_ONLY
@@ -995,11 +1163,19 @@ class WirelessController(
     private fun hotspotSupported(sdk: Int): Boolean =
         WirelessNetworkPlan.hotspotSupported(sdk, wirelessPrefs.carHotspot, LegacyHotspot::available)
 
-    private fun cancelAutoRetry() {
-        val retry = autoRetry ?: return
+    private fun cancelUsbBootProbe() {
+        val probe = usbBootProbe ?: return
+        handler.removeCallbacks(probe)
+        usbBootProbe = null
+    }
+
+    private fun cancelAutoRetry(): Boolean {
+        val retry = autoRetry ?: return false
         handler.removeCallbacks(retry)
         autoRetry = null
         autoRetryPending = false
+        notifyHost()
+        return true
     }
 
     private fun setAutoHold(hold: AutoHold?) {
@@ -1008,7 +1184,7 @@ class WirelessController(
 
     private fun yieldAutoWaiting(why: String) {
         val current = attempt ?: return
-        if (current.kind != Kind.AUTO || current.tearingDown || !current.phoneArrival.tryYield()) return
+        if (!current.kind.automaticListener || current.tearingDown || !current.phoneArrival.tryYield()) return
         yieldWaiting(current, why)
     }
 
@@ -1037,8 +1213,13 @@ class WirelessController(
         /** 自动进入的「等已配对的手机回连」。 */
         AUTO,
 
+        /** 开机后经 CM591 发发现广播，只接已配对的手机。 */
+        USB_BOOT,
+
         /** 车机主动回连：车机去拨已配对的手机（手机蓝牙连上车机时、或调试入口），不发广播、不出二维码。 */
-        RECONNECT,
+        RECONNECT;
+
+        val automaticListener: Boolean get() = this == AUTO || this == USB_BOOT
     }
 
     /** 车机主动回连要拨的手机：蓝牙地址和设备名（请手机开认证子通道时的业务标签）。 */
@@ -1047,7 +1228,7 @@ class WirelessController(
     /** 有线在等插线时来了要拨的手机：等有线停好后再拨。 */
     private class PendingReconnect(val address: String, val why: String)
 
-    private class UsbPreparation(val id: Int, val bluetoothName: String, var waitingForDecision: Boolean) {
+    private class UsbPreparation(val id: Int, val kind: Kind, val bluetoothName: String, var waitingForDecision: Boolean) {
         var session: UsbBluetoothSession? = null
         var resumeWiredAfter = false
         var closing = false
@@ -1078,7 +1259,7 @@ class WirelessController(
         val kind: Kind,
         config: WirelessReceiverConfig,
         adapter: BluetoothAdapter?,
-        host: HostIdentity,
+        val hostIdentity: HostIdentity,
         beaconOptions: ReconnectBeacon.Options?,
         /** 这次等待是这台手机的经典蓝牙连上才开始的（地址），其他为 null。 */
         val bluetoothTrigger: String?,
@@ -1134,15 +1315,22 @@ class WirelessController(
             startHotspot = { events ->
                 val car = carHotspot
                 if (car != null) {
-                    // 车机自带热点是车主开的：不开本地热点，也不排「恢复车机 WiFi」。
-                    CarHotspot(app, car, events) { Log.i(TAG, "[$id] 车机热点：$it") }
+                    // 车主的热点配置不会被替换或在停止投屏时关闭，也不排「恢复车机 WiFi」。
+                    CarHotspot(app, car, events) {
+                        val line = "[$id] 车机热点：$it"
+                        if (usb != null) DiagnosticLog.log(TAG, line) else Log.i(TAG, line)
+                    }
                 } else {
                     // 收尾已经开始（停止之前排着的认证通过才走到这里）：别把收尾马上要排的复查取消掉。
                     if (!tearingDown) {
                         appHotspotRequested = true
                         wifiRestore.onHotspotRequested()
                     }
-                    LocalHotspotOwner.get(app).create(events) { Log.i(TAG, "[$id] 热点：$it") }
+                    LocalHotspotOwner.get(app).create(events, recoverMissingIpv4 = usb != null && Build.VERSION.SDK_INT in 16..17) {
+                        val line = "[$id] 应用热点：$it"
+                        if (usb != null && Build.VERSION.SDK_INT in 16..17) DiagnosticLog.log(TAG, line)
+                        else Log.i(TAG, line)
+                    }
                 }
             },
             results = results,
@@ -1171,13 +1359,20 @@ class WirelessController(
 
         val phoneArrival = WirelessPhoneArrival()
         var stopReason: StopReason? = null
+        @Volatile var coldBootStart: Runnable? = null
+
+        val usbDiscoveryTimeout = Runnable {
+            post {
+                if (phoneArrival.tryYield()) endUsbDiscovery(this, "开机发现等待超时；可手动开始扫码")
+            }
+        }
 
         /** BLE 广播和 GATT 服务端；这次不发广播为 null。只在调度线程上用。 */
         val beacon: ReconnectBeacon? = beaconOptions?.let { options ->
             ReconnectBeacon(
                 context = app,
                 adapter = checkNotNull(adapter),
-                host = host,
+                host = hostIdentity,
                 options = options,
                 sequence = { nextBeaconSequence() },
                 handler = handler,
@@ -1218,7 +1413,10 @@ class WirelessController(
             // DMSDP 层的诊断（手机回了什么、没认出来的消息、SETUP 应答原文）必须落盘：
             // 车机读不到 logcat，只有写进诊断文件用户才能发出来。其它层的诊断量大、多为过程噪声，
             // 仍旧只进 logcat。
-            if (event.layer == SessionLayer.DMSDP) DiagnosticLog.log(TAG, "[${current.id}] $event")
+            // USB 车机另外保留认证层自己的摘要（标志、消息类型、状态），不写 PIN 或认证报文。
+            if (event.layer == SessionLayer.DMSDP || (current.usb != null && event.layer == SessionLayer.AUTH)) {
+                DiagnosticLog.log(TAG, "[${current.id}] $event")
+            }
         } else {
             Log.i(TAG, "[${current.id}] $event")
             DiagnosticLog.log(TAG, "[${current.id}] $event")
@@ -1244,11 +1442,20 @@ class WirelessController(
             when (event) {
                 // 蓝牙控制监听开好了，手机连上来有地方接：这时才挂 GATT、发广播。
                 is WirelessEvent.PairingReady -> current.beacon?.onListenerReady()
+                WirelessEvent.TrustedReconnectReady -> publishUsbDiscovery(current)
                 is WirelessEvent.PhoneBluetoothConnected -> {
                     current.phoneAddress = event.address
                     current.beacon?.stop("手机经蓝牙连上了")
+                    if (current.kind == Kind.USB_BOOT) {
+                        stopUsbDiscovery(current)
+                        apply(WirelessSignal.Beacon(BeaconStatus.Stopped))
+                        DiagnosticLog.log(TAG, "[${current.id}] 已接到配对手机的蓝牙控制通道（会话开始后 ${SystemClock.elapsedRealtime() - current.startedAt}ms）")
+                    }
                 }
-                is WirelessEvent.Ended -> current.beacon?.stop("连接结束")
+                is WirelessEvent.Ended -> {
+                    current.beacon?.stop("连接结束")
+                    stopUsbDiscovery(current)
+                }
                 else -> Unit
             }
             apply(WirelessSignal.Wireless(event))
@@ -1263,6 +1470,45 @@ class WirelessController(
         if (current !== attempt || current.finished) return
         if (status is BeaconStatus.Failed) Log.w(TAG, "[${current.id}] 广播发不了：${status.reason}，已配对的手机不能自动回连，只能扫码")
         apply(WirelessSignal.Beacon(status))
+    }
+
+    private fun publishUsbDiscovery(current: Attempt) {
+        val usb = current.usb ?: return
+        if (current.kind != Kind.USB_BOOT || current.tearingDown || current.phoneArrival.phoneConnected) return
+        val data = BleAdvertisement.legacyAdvertisingData(BleAdvertisement.payload(current.hostIdentity, nextBeaconSequence()))
+        apply(WirelessSignal.Beacon(BeaconStatus.Starting))
+        val waitMs = usbBootRetryBudget?.remainingDiscoveryMs(SystemClock.elapsedRealtime()) ?: UsbBootDiscoveryPolicy.DISCOVERY_WAIT_MS
+        if (waitMs == 0L && current.phoneArrival.tryYield()) {
+            return endUsbDiscovery(current, "开机发现等待超时；可手动开始扫码")
+        }
+        handler.postDelayed(current.usbDiscoveryTimeout, waitMs)
+        usb.startDiscovery(data) { problem ->
+            post {
+                if (current !== attempt || current.tearingDown || current.phoneArrival.phoneConnected) return@post
+                if (problem == null) {
+                    val now = SystemClock.elapsedRealtime()
+                    DiagnosticLog.log(TAG, "[${current.id}] CM591 已确认启动 BLE 发现广播（开机后 ${now}ms，会话准备后 ${now - current.startedAt}ms）；等经典蓝牙回连")
+                    apply(WirelessSignal.Beacon(BeaconStatus.Advertising(publishes = 1)))
+                } else if (current.phoneArrival.tryYield()) {
+                    apply(WirelessSignal.Beacon(BeaconStatus.Failed(problem)))
+                    endUsbDiscovery(current, "CM591 没能启动开机发现：$problem；可手动开始扫码")
+                }
+            }
+        }
+    }
+
+    private fun stopUsbDiscovery(current: Attempt) {
+        if (current.kind != Kind.USB_BOOT) return
+        handler.removeCallbacks(current.usbDiscoveryTimeout)
+        current.usb?.stopDiscovery()
+    }
+
+    private fun endUsbDiscovery(current: Attempt, notice: String) {
+        if (current !== attempt || current.kind != Kind.USB_BOOT || current.tearingDown) return
+        DiagnosticLog.log(TAG, "[${current.id}] $notice")
+        current.causes.onFailure(notice)
+        apply(WirelessSignal.StopRequested)
+        teardown(current)
     }
 
     private fun onSessionEvent(current: Attempt, event: SessionEvent) {
@@ -1348,10 +1594,13 @@ class WirelessController(
     private fun teardown(current: Attempt) {
         if (current.tearingDown) return
         current.tearingDown = true
+        current.coldBootStart?.let(handler::removeCallbacks)
+        current.coldBootStart = null
         current.inputReady = false
         MediaKeys.gone(current.keys)
         // 0. 先停广播：收尾可能要几秒，别让手机这时再按广播连过来。
         current.beacon?.stop("连接收尾")
+        stopUsbDiscovery(current)
         // 1. 协议层：会话按顺序收尾（TEARDOWN、关蓝牙、拆 WiFi 网络）；已经结束时立即返回，否则最多阻塞几秒。
         current.runner.close()
         // 2. 声音、解码器：执行器已经停了，不会再有回调。
@@ -1390,17 +1639,20 @@ class WirelessController(
         if (current.usb == null) {
             current.phoneAddress?.let { triggers.onSessionEnded(it, current.projected, stoppedByUser = lastEndByUser) }
         }
-        if (!cableHandoffActive && current.resumeWiredAfter && (current.usb != null || !wirelessPrefs.wiredOnly) && !wiredActive()) {
-            Log.i(TAG, "无线连接结束，让有线回到等插线（之前为无线让出来的）")
-            resumeWiredWaiting()
-        }
+        val reason = (current.causes.result() as? WirelessEndCause.Session)?.reason
+        val usbDiscovery = current.kind == Kind.USB_BOOT
+        if (usbDiscovery && retryUsbDiscovery(current, reason)) return
+        if (usbDiscovery) usbBootRetryBudget = null
+        restoreWiredAfterWireless(
+            current.resumeWiredAfter && (current.usb != null || !wirelessPrefs.wiredOnly),
+            usbDiscovery && current.stopReason == null,
+        )
         if (current.stopReason == StopReason.SERVICE_GONE) {
             setAutoHold(AutoHold.FOREGROUND_UNAVAILABLE)
             releaseForeground()
             return
         }
         // 点「开始」时车机拨通了手机、手机却没跟着连（没确认、要输码……）：再亮一次二维码等扫码，这次不拨，不会来回重复。
-        val reason = (current.causes.result() as? WirelessEndCause.Session)?.reason
         if (current.dial != null && current.stopReason == null && !current.projected && reason is WirelessEndReason.ReconnectFailed &&
             !wirelessPrefs.wiredOnly && !wiredActive()
         ) {
@@ -1409,6 +1661,45 @@ class WirelessController(
             if (attempt != null) return
         }
         refreshIdleStatus("上一次连接结束")
+    }
+
+    private fun retryUsbDiscovery(current: Attempt, reason: WirelessEndReason?): Boolean {
+        val budget = usbBootRetryBudget ?: return false
+        if (!BootStart.usbDiscoveryWanted(app) || !usbDiscoveryHasFreeSlot()) return false
+        val retry = budget.next(SystemClock.elapsedRealtime(), reason, current.projected, current.stopReason != null) ?: return false
+        val task = object : Runnable {
+            override fun run() = post {
+                if (autoRetry !== this) return@post
+                cancelAutoRetry()
+                if (attempt == null && usbPreparation == null && budget.isOpen(SystemClock.elapsedRealtime()) &&
+                    BootStart.usbDiscoveryWanted(app) && usbDiscoveryHasFreeSlot() &&
+                    UsbBluetoothSession.cm591Availability(app) == UsbBluetoothSession.Cm591Availability.READY
+                ) {
+                    DiagnosticLog.log(TAG, "CM591 开始自动重试 ${retry.number}/${retry.total}")
+                    begin(Kind.USB_BOOT, resumeWiredAfter = current.resumeWiredAfter)
+                }
+                if (attempt == null && usbPreparation == null) {
+                    usbBootRetryBudget = null
+                    restoreWiredAfterWireless(current.resumeWiredAfter, silentDiscoveryEnded = true)
+                    refreshIdleStatus("CM591 不再自动重试")
+                }
+            }
+        }
+        DiagnosticLog.log(TAG, "CM591 本次未连成：$reason；${retry.delayMs}ms 后自动重试 ${retry.number}/${retry.total}")
+        autoRetry = task
+        autoRetryPending = true
+        notifyHost()
+        handler.postDelayed(task, retry.delayMs)
+        return true
+    }
+
+    private fun restoreWiredAfterWireless(restoreBorrowedSlot: Boolean, silentDiscoveryEnded: Boolean) {
+        if (cableHandoffActive || wiredActive()) return
+        val silent = silentDiscoveryEnded && BootStart.silentEffective(app) && BootStart.wiredAvailableWithoutDialog(app)
+        if (!silent && !restoreBorrowedSlot) return
+        if (silent) DiagnosticLog.log(TAG, "CM591 静默发现结束，回到后台等插线")
+        else Log.i(TAG, "无线连接结束，让有线回到等插线（之前为无线让出来的）")
+        resumeWiredWaiting()
     }
 
     // ---------------------------------------------------------------- 前台服务
@@ -1501,10 +1792,6 @@ class WirelessController(
         const val SURFACE_WAIT_MS = 1_500L
 
         const val TAG = "OpenHC-Wireless"
-
-        /** 与有线共用同一份配对记录：同一台手机有线、无线配一次就行。 */
-        const val TRUST_DIR = "trust"
-        const val USB_TRUST_DIR = "trust-usb-bluetooth"
 
         /** 声音日志里的连接编号：无线的从 1001 起，和有线的 1、2、3… 分开。 */
         const val AUDIO_ID_BASE = 1000

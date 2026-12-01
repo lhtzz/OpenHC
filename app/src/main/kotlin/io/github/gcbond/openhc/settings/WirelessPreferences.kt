@@ -33,6 +33,11 @@ class WirelessPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_USB_BLUETOOTH, false)
         set(value) = prefs.edit { putBoolean(KEY_USB_BLUETOOTH, value) }
 
+    /** CM591 开机后限时广播，默认关。只接受已配对手机。 */
+    var usbBootDiscovery: Boolean
+        get() = prefs.getBoolean(KEY_USB_BOOT_DISCOVERY, false)
+        set(value) = prefs.edit { putBoolean(KEY_USB_BOOT_DISCOVERY, value) }
+
     val systemBluetoothAutoConnect: Boolean get() = connectOnBluetooth && !usbBluetooth
 
     /**
@@ -42,6 +47,11 @@ class WirelessPreferences(context: Context) {
     var carHotspot: Boolean
         get() = prefs.getBoolean(KEY_CAR_HOTSPOT, false)
         set(value) = prefs.edit { putBoolean(KEY_CAR_HOTSPOT, value) }
+
+    /** API 16/17 在认证后尝试开启系统已有热点；默认仍由车主手动打开。 */
+    var carHotspotAutoStart: Boolean
+        get() = prefs.getBoolean(KEY_CAR_HOTSPOT_AUTO_START, false)
+        set(value) = prefs.edit { putBoolean(KEY_CAR_HOTSPOT_AUTO_START, value) }
 
     /** 车机自带热点的名称（车主填的，原样）。 */
     var carHotspotName: String
@@ -64,7 +74,12 @@ class WirelessPreferences(context: Context) {
         val name = carHotspotName
         val password = carHotspotPassword
         if (name.isEmpty() || password.isEmpty()) return null
-        return CarHotspotSettings(name, password, if (carHotspotFiveGhz) WifiBand.GHZ_5 else WifiBand.GHZ_2)
+        return CarHotspotSettings(
+            name,
+            password,
+            if (carHotspotFiveGhz) WifiBand.GHZ_5 else WifiBand.GHZ_2,
+            autoStartSaved = carHotspotAutoStart,
+        )
     }
 
     /** 用无线连成功过（投屏开始过）的手机的蓝牙地址（大写），最近连成功的在最后。「自动连接手机」只拨这些手机。 */
@@ -126,6 +141,7 @@ class WirelessPreferences(context: Context) {
         private const val KEY_WIRED_ONLY = "wired_only"
         private const val KEY_CONNECT_ON_BLUETOOTH = "connect_on_bluetooth"
         private const val KEY_USB_BLUETOOTH = "usb_bluetooth"
+        private const val KEY_USB_BOOT_DISCOVERY = "usb_boot_discovery"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
         private const val KEY_KNOWN_PHONES = "known_phones"
 
@@ -135,6 +151,7 @@ class WirelessPreferences(context: Context) {
         private const val KEY_RANDOM_ADDRESS = "debug_beacon_random_address"
         private const val KEY_GATT = "debug_beacon_gatt"
         private const val KEY_CAR_HOTSPOT = "car_hotspot"
+        private const val KEY_CAR_HOTSPOT_AUTO_START = "car_hotspot_auto_start"
         private const val KEY_CAR_HOTSPOT_NAME = "car_hotspot_name"
         private const val KEY_CAR_HOTSPOT_PASSWORD = "car_hotspot_password"
         private const val KEY_CAR_HOTSPOT_5G = "car_hotspot_5g"

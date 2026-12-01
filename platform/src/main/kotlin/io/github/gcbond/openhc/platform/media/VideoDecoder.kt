@@ -225,6 +225,7 @@ class VideoDecoder @JvmOverloads constructor(
     private var retiringCodec: MediaCodec? = null
     private val freeInputs = ArrayDeque<Int>()
     private var viewSurface: Surface? = null
+    private val surfaceOwnership = SurfaceOutputOwnership()
 
     /** 视图 Surface 每换一次加一：排着的重放据此判断还算不算数。 */
     private var surfaceGeneration = 0
@@ -390,11 +391,14 @@ class VideoDecoder @JvmOverloads constructor(
      * 换到新的视图 Surface 后，在解码线程上重放缓存，把最后一帧画出来（见类注释）。
      * 正在配置解码器时会等配置完成（通常一两百毫秒以内）。
      */
-    fun setSurface(surface: Surface?) {
+    fun setSurface(surface: Surface?) = setSurface(this, surface)
+
+    /** [owner] 标记一个具体视图；只有它自己的销毁能解除它当前持有的输出。 */
+    fun setSurface(owner: Any, surface: Surface?) {
         lock.withLock {
             if (closed) return
             val target = surface?.takeIf { it.isValid }
-            if (target === viewSurface) return
+            if (!surfaceOwnership.accepts(owner, target != null) || target === viewSurface) return
             viewSurface = target
             surfaceGeneration++
             // 排在下面的重放前面：重放出来的最后一帧按新 Surface 重新起拍。

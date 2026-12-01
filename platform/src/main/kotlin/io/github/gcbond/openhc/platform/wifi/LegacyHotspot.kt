@@ -81,7 +81,8 @@ object LegacyHotspot {
         (1..PASSPHRASE_LENGTH).map { DIGITS[random.nextInt(DIGITS.length)] }.joinToString("")
 
     /**
-     * 开或关热点。[config] 为 null 表示关掉。返回系统有没有收下这次调用（`false` = 系统说没成功）。
+     * 开或关热点。开启时传 null 让旧系统使用已保存的配置；关闭时不需要配置。
+     * 返回系统有没有收下这次调用（`false` = 系统说没成功）。
      *
      * @throws SecurityException 没有 `CHANGE_WIFI_STATE`，或安卓 6.0 起没有 `WRITE_SETTINGS`。
      * @throws UnsupportedOperationException 这个系统没有旧接口（安卓 8.0 起）。

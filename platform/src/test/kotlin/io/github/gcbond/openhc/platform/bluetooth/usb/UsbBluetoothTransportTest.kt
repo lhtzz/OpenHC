@@ -14,6 +14,50 @@ import kotlin.test.assertTrue
 
 class UsbBluetoothTransportTest {
     @Test
+    fun scanReadbackDistinguishesOnlyValidSuccessReplies() {
+        for (mode in 0..3) assertEquals(mode, HciProtocol.parseScanEnable(bytes(0, mode)))
+        assertNull(HciProtocol.parseScanEnable(bytes(0)))
+        assertNull(HciProtocol.parseScanEnable(bytes(0, 3, 0)))
+        assertNull(HciProtocol.parseScanEnable(bytes(0, 0xff)))
+        assertNull(HciProtocol.parseScanEnable(bytes(0x0c, 3)))
+    }
+
+    @Test
+    fun waitingHintIsOneShotAndOnlyReportsLackOfAclRequests() {
+        val messages = mutableListOf<String>()
+        val trace = UsbBluetoothTrace { messages += it }
+        trace.listening(100)
+        trace.connectionRequest(0) // SCO cannot establish the HiCar control channel.
+        trace.tick(20_099)
+        assertEquals(1, messages.size)
+        trace.tick(20_100)
+        trace.tick(40_100)
+        assertEquals(2, messages.size)
+        assertTrue(messages.last().contains("未观察到 HCI ACL 接入请求"))
+
+        trace.listening(50_000)
+        trace.connectionRequest(1)
+        trace.tick(70_000)
+        assertEquals(3, messages.size)
+        assertTrue(messages.last().contains("收到 BR/EDR 接入请求"))
+
+        trace.listening(80_000)
+        trace.noLongerListening()
+        trace.tick(100_000)
+        assertEquals(3, messages.size)
+    }
+
+    @Test
+    fun repeatedHciRequestsCannotFloodLogOrHideFollowingStages() {
+        val messages = mutableListOf<String>()
+        val trace = UsbBluetoothTrace { messages += it }
+        repeat(50) { trace.connectionRequest(1) }
+        assertEquals(3, messages.size)
+        trace.note(UsbBluetoothTrace.Stage.ACL, "ACL established")
+        assertEquals("ACL established", messages.last())
+    }
+
+    @Test
     fun readsControllerAddressAndReassemblesUsbPacketsWithoutWaitingForAZlp() {
         val result = bytes(0, 0x91, 0x82, 0x73, 0x64, 0x55, 0x10)
         assertEquals("10:55:64:73:82:91", HciProtocol.parseBdAddr(result))

@@ -109,7 +109,7 @@ object BleAdvertisement {
 
     /**
      * 系统蓝牙栈按 [payload] 实际发出的传统广播数据：`02 01 02`（Flags）+ `长度 16 EE FD 载荷`。
-     * 只用来记日志、核对；平台层交给系统的只有 Service Data 本身。
+     * 系统广播接口只接收 Service Data 本身；应用管理的 USB HCI 控制器接收这里的完整 AD 数据。
      *
      * @throws IllegalArgumentException 超出传统广播 31 字节的上限。
      */

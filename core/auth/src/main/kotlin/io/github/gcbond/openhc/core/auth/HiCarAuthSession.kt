@@ -136,6 +136,14 @@ class HiCarAuthSession(
             isFinished = true
             return listOfNotNull(repeat, HiCarAuthAction.Note("手机握手：$flags"), HiCarAuthAction.Failed(AuthFailure.UnsupportedConnection))
         }
+        if (hasPin && !config.allowPinPairing) {
+            isFinished = true
+            return listOfNotNull(
+                repeat,
+                HiCarAuthAction.Note("仅接受已配对手机的免码认证，首次连接请手动扫码"),
+                HiCarAuthAction.Failed(AuthFailure.NotTrusted),
+            )
+        }
         val pin = if (hasPin) config.pin ?: (generatedPin ?: PinCodes.random(random).also { generatedPin = it }) else null
         val auth = authenticators.create(AccessoryAuthConfig(config.service, config.selfAuthId, deviceId, pin))
         val note = HiCarAuthAction.Note(
@@ -262,12 +270,14 @@ class HiCarAuthConfig(
      * 应答里 `usb_connection` 为 false、不带 `pin_code`，手机的握手也必须声明 `usb_connection=false`。
      */
     val usbConnection: Boolean = true,
+    /** 被动自动发现时禁止发起或覆盖任何新配对，只接受已有配对的签名认证。 */
+    val allowPinPairing: Boolean = true,
 ) {
     init {
         AccessoryAuthConfig.requireAuthId(selfAuthId, "selfAuthId")
         require(envelopeVersion.isNotEmpty()) { "envelopeVersion 不能为空" }
         if (pin != null) require(PinCodes.isValid(pin)) { "连接码必须是 6 位 ASCII 数字" }
-        require(usbConnection || pin != null) { "无线认证必须给出当前连接码（二维码和屏幕上显示的那一个）" }
+        require(usbConnection || !allowPinPairing || pin != null) { "无线配对必须给出当前连接码（二维码和屏幕上显示的那一个）" }
     }
 
     override fun toString(): String = "HiCarAuthConfig(pin=${if (pin == null) "自动生成" else "已指定"})"

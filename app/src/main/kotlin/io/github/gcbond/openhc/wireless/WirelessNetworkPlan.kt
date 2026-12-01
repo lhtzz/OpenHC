@@ -12,7 +12,7 @@ import io.github.gcbond.openhc.core.session.WirelessTimeouts
  *   真能不能开由运行时反射探测（`LegacyHotspot.available()`）决定，不按版本号硬判。
  * - 开始前不要求车机 WiFi 开着：开热点时单射频车机自己连着的 WiFi 本来就会断。
  * - 手机认证通过以后才开热点：等扫码、等回连、没通过认证的连接都不动车机的 WiFi。
- * - 开热点的时限 15 秒：含两次开热点之间至少 3.5 秒的间隔、等热点网卡出现地址。
+ * - 一般建网限 15 秒。安卓 4.1/4.2 的 USB 蓝牙使用应用热点时，仅在缺 IPv4 的情况下允许重开一次，建网窗口 28 秒。
  */
 object WirelessNetworkPlan {
     /**
@@ -30,6 +30,7 @@ object WirelessNetworkPlan {
 
     /** 开热点的时限：间隔最多 3.5 秒 + 系统开热点（实测一两秒）+ 等网卡地址最多 3 秒，再留余量。 */
     const val HOTSPOT_NETWORK_START_MILLIS = 15_000L
+    private const val LEGACY_USB_RECOVERY_NETWORK_MILLIS = 28_000L
 
     /** 车机自带热点不需要应用开热点；只有应用在旧系统开热点时才做接口探测。 */
     fun hotspotSupported(sdkInt: Int, carHotspot: Boolean = false, legacyAvailable: () -> Boolean): Boolean =
@@ -41,6 +42,12 @@ object WirelessNetworkPlan {
      */
     fun usesLegacyHotspot(sdkInt: Int): Boolean = sdkInt in LEGACY_HOTSPOT_MIN_SDK until HOTSPOT_MIN_SDK
 
-    /** 各步时限：开热点的时限放宽到 [HOTSPOT_NETWORK_START_MILLIS]，其余用会话的默认值。 */
-    fun timeouts(): WirelessTimeouts = WirelessTimeouts(networkStartMillis = HOTSPOT_NETWORK_START_MILLIS)
+    /** 旧 USB 蓝牙路径区分协商、等手机 WiFi 地址、手机连接 TCP；不改有线或其它无线后端的重试。 */
+    fun timeouts(legacyUsbBluetooth: Boolean = false, carHotspot: Boolean = false): WirelessTimeouts =
+        if (legacyUsbBluetooth) WirelessTimeouts(
+            networkStartMillis = if (carHotspot) HOTSPOT_NETWORK_START_MILLIS else LEGACY_USB_RECOVERY_NETWORK_MILLIS,
+            wifiNegotiationMillis = 20_000L,
+            peerWifiAddressMillis = 8_000L,
+            peerWifiAddressRetryMillis = 2_500L,
+        ) else WirelessTimeouts(networkStartMillis = HOTSPOT_NETWORK_START_MILLIS)
 }

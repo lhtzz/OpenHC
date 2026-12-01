@@ -28,24 +28,29 @@ import io.github.gcbond.openhc.connection.BluetoothSource
 import io.github.gcbond.openhc.connection.DisplayPlan
 import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.connection.UsbAutoConnect
+import io.github.gcbond.openhc.connection.UsbBluetoothDefaultApp
 import io.github.gcbond.openhc.connection.VideoClarity
 import io.github.gcbond.openhc.platform.media.AudioPreview
 import io.github.gcbond.openhc.platform.media.AudioStreamChoice
 import io.github.gcbond.openhc.platform.media.AudioUsage
 import io.github.gcbond.openhc.platform.net.VpnConsent
+import io.github.gcbond.openhc.platform.wifi.CarHotspot
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.CrashDiagnosticLog
 import io.github.gcbond.openhc.settings.DiagnosticLog
+import io.github.gcbond.openhc.settings.LogClearResult
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.PcmPhoneRecord
 import io.github.gcbond.openhc.settings.WirelessNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.settings.clearDiagnosticLogs
 import io.github.gcbond.openhc.startup.BootOutcome
 import io.github.gcbond.openhc.startup.BootRecord
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.BootStartPolicy
+import io.github.gcbond.openhc.startup.UsbBootDiscoveryPolicy
 import io.github.gcbond.openhc.wireless.LePairingFailure
 import io.github.gcbond.openhc.wireless.LePairingRules
 import io.github.gcbond.openhc.wireless.LePairingSession
@@ -236,7 +241,7 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
         val rows = when (category) {
             Category.PICTURE -> pictureRows(input.settings, ::rebuild)
             Category.CONNECTION -> connectionRows(input.settings, input.systemBluetoothAddress, input.onReadCandidates, ::rebuild)
-            Category.STARTUP -> bootRows(input.settings, ::rebuild)
+            Category.STARTUP -> bootRows(::rebuild)
             Category.AUDIO -> audioRows(::rebuild)
             Category.KEYS -> mediaKeyRows(::rebuild)
             Category.DIAGNOSTICS -> diagnosticRows()
@@ -371,9 +376,9 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
         rebuild: () -> Unit,
     ): List<View> {
         val wirelessPrefs = WirelessPreferences(context)
+        val app = context.applicationContext as? io.github.gcbond.openhc.OpenHcApp
         val rows = mutableListOf<View>()
-
-        // 只用数据线连接。
+        rows += settingSection(R.string.settings_section_wired)
         rows += switchRow(
             context = context,
             title = context.getString(R.string.settings_wireless_wired_only),
@@ -381,45 +386,9 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
             checked = wirelessPrefs.wiredOnly,
         ) { value ->
             wirelessPrefs.wiredOnly = value
-            (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.wireless?.onWiredOnlyChanged()
+            app?.wireless?.onWiredOnlyChanged()
             rebuild()
         }
-
-        rows += switchRow(
-            context = context,
-            title = context.getString(R.string.settings_usb_bluetooth),
-            description = context.getString(R.string.settings_usb_bluetooth_hint),
-            checked = wirelessPrefs.usbBluetooth,
-        ) { value ->
-            wirelessPrefs.usbBluetooth = value
-            (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.wireless?.onUsbBluetoothChanged()
-            rebuild()
-        }
-
-        // 车机蓝牙地址。
-        rows += bluetoothAddressRow(settings, systemBluetoothAddress, onReadCandidates, rebuild)
-
-        // 补全手机蓝牙配对。
-        rows += settingsRow(
-            context,
-            context.getString(R.string.settings_le_pair),
-            context.getString(R.string.settings_le_pair_hint),
-            actionButton(context, context.getString(R.string.settings_le_pair_value)) { openLePairingDialog() },
-        )
-
-        // 插线时不再弹窗。
-        rows += switchRow(
-            context = context,
-            title = context.getString(R.string.settings_usb_auto),
-            description = context.getString(
-                if (UsbAutoConnect.isEnabled(context)) R.string.settings_usb_auto_hint_on else R.string.settings_usb_auto_hint_off,
-            ),
-            checked = UsbAutoConnect.isEnabled(context),
-        ) { value ->
-            UsbAutoConnect.setEnabled(context, value)
-            rebuild()
-        }
-
         rows += switchRow(
             context = context,
             title = context.getString(R.string.settings_wired_lwip),
@@ -429,24 +398,66 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
             settings.wiredLwipEnabled = value
             rebuild()
         }
-
-        // 退出后恢复车机 WiFi。
-        val netPrefs = WirelessNetworkPreferences(context)
         rows += switchRow(
             context = context,
-            title = context.getString(R.string.settings_wireless_restore),
-            description = context.getString(R.string.settings_wireless_restore_hint),
-            checked = netPrefs.restoreWifiOnExit,
+            title = context.getString(R.string.settings_usb_auto),
+            description = context.getString(R.string.settings_usb_auto_hint, context.getString(R.string.app_name)),
+            checked = UsbAutoConnect.isEnabled(context),
         ) { value ->
-            netPrefs.restoreWifiOnExit = value
+            UsbAutoConnect.setEnabled(context, value)
             rebuild()
         }
 
-        // 用「车机自带热点」。
-        rows += carHotspotRow(wirelessPrefs, rebuild)
+        if (wirelessPrefs.wiredOnly) rows += usbBluetoothDefaultRow(rebuild)
+        if (!wirelessPrefs.wiredOnly) {
+            rows += settingSection(R.string.settings_section_wireless_bluetooth)
+            rows += switchRow(
+                context = context,
+                title = context.getString(R.string.settings_usb_bluetooth),
+                description = context.getString(R.string.settings_usb_bluetooth_hint),
+                checked = wirelessPrefs.usbBluetooth,
+            ) { value ->
+                wirelessPrefs.usbBluetooth = value
+                app?.wireless?.onUsbBluetoothChanged()
+                rebuild()
+            }
+            if (!wirelessPrefs.usbBluetooth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                rows += settingsRow(
+                    context,
+                    context.getString(R.string.settings_le_pair),
+                    context.getString(R.string.settings_le_pair_hint),
+                    actionButton(context, context.getString(R.string.settings_le_pair_value)) { openLePairingDialog() },
+                )
+            }
+            rows += usbBluetoothDefaultRow(rebuild)
 
+            rows += settingSection(R.string.settings_section_wireless_network)
+            rows += carHotspotRow(wirelessPrefs, rebuild)
+            if (!wirelessPrefs.carHotspot) {
+                val netPrefs = WirelessNetworkPreferences(context)
+                rows += switchRow(
+                    context = context,
+                    title = context.getString(R.string.settings_wireless_restore),
+                    description = context.getString(R.string.settings_wireless_restore_hint),
+                    checked = netPrefs.restoreWifiOnExit,
+                ) { value ->
+                    netPrefs.restoreWifiOnExit = value
+                    rebuild()
+                }
+            }
+        }
+
+        rows += settingSection(R.string.settings_section_pairing)
+        rows += bluetoothAddressRow(
+            settings, systemBluetoothAddress, onReadCandidates, rebuild,
+            wiredIdentity = wirelessPrefs.wiredOnly || wirelessPrefs.usbBluetooth,
+        )
         return rows
     }
+
+    private fun settingSection(title: Int): View = context.textView(
+        context.getString(title), sizeSp = 13f, color = palette.muted, bold = true,
+    ).apply { setPadding(0, context.dp(10f), 0, context.dp(4f)) }
 
     /**
      * 车机自带热点：开关 + 热点名 / 密码 / 频段。开着时 OpenHC 不再自己开热点，用车主在车机设置里开好的那个。
@@ -524,8 +535,52 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
                     topMargin = context.dp(6f)
                 },
             )
+            if (CarHotspot.supportsSavedAutoStart(Build.VERSION.SDK_INT)) {
+                inner.addView(
+                    switchRow(
+                        context,
+                        context.getString(R.string.settings_car_hotspot_auto_start),
+                        context.getString(R.string.settings_car_hotspot_auto_start_hint),
+                        wirelessPrefs.carHotspotAutoStart,
+                    ) { value -> wirelessPrefs.carHotspotAutoStart = value },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = context.dp(6f)
+                    },
+                )
+            }
         }
         return inner.apply { setPadding(0, context.dp(8f), 0, context.dp(8f)) }
+    }
+
+    /** 一个设置入口；每个型号仍用独立的精确 USB 过滤器和系统默认选择。 */
+    private fun usbBluetoothDefaultRow(rebuild: () -> Unit): View {
+        val targets = listOf(UsbBluetoothDefaultApp.Target.CM591, UsbBluetoothDefaultApp.Target.A729)
+        val previous = targets.map { UsbBluetoothDefaultApp.isEnabled(context, it) }
+        val enabled = targets.filterIndexed { index, _ -> previous[index] }.joinToString("、") { it.name }
+        val summary = if (enabled.isEmpty()) context.getString(R.string.settings_usb_bt_default_none)
+            else context.getString(R.string.settings_usb_bt_default_enabled, enabled)
+        val title = context.getString(R.string.settings_usb_bt_default)
+        val hint = context.getString(R.string.settings_usb_bt_default_hint, context.getString(R.string.app_name))
+        return settingsRow(context, title, "$summary\n$hint", actionButton(context, context.getString(R.string.settings_usb_bt_default_manage)) {
+            val selected = previous.toBooleanArray()
+            AlertDialog.Builder(menu.platformContext)
+                .setTitle(title)
+                .setMultiChoiceItems(targets.map { it.name }.toTypedArray(), selected) { _, which, checked ->
+                    selected[which] = checked
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    var failed = false
+                    targets.forEachIndexed { index, target ->
+                        if (previous[index] != selected[index] && !UsbBluetoothDefaultApp.setEnabled(context, target, selected[index])) {
+                            failed = true
+                        }
+                    }
+                    if (failed) Toast.makeText(context, R.string.settings_usb_bt_default_failed, Toast.LENGTH_SHORT).show()
+                    rebuild()
+                }
+                .show()
+        })
     }
 
     /** 车机蓝牙地址：显示当前值 + 来源；点开展开手动填写、保存、清除、自动读取。 */
@@ -534,6 +589,7 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
         systemBluetoothAddress: String?,
         onReadCandidates: () -> List<BluetoothAddressCandidate>,
         rebuild: () -> Unit,
+        wiredIdentity: Boolean,
     ): View {
         val savedManual = settings.manualBluetoothAddress
         val current = settings.wiredBluetoothChoice(systemBluetoothAddress)
@@ -543,7 +599,8 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
         val titleRow = context.row()
         titleRow.addView(
             context.column().apply {
-                addView(context.textView(context.getString(R.string.settings_bt), sizeSp = 15f))
+                val label = if (wiredIdentity) R.string.settings_bt_wired_title else R.string.settings_bt
+                addView(context.textView(context.getString(label), sizeSp = 15f))
                 addView(
                     context.textView(address ?: context.getString(R.string.settings_bt_value_missing), sizeSp = 14f, color = if (address == null) palette.warn else palette.text).apply {
                         setPadding(0, context.dp(2f), 0, 0)
@@ -558,10 +615,12 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
             BluetoothSource.SYSTEM_PROPERTY -> context.getString(R.string.settings_bt_current_property, address ?: "")
             BluetoothSource.MANUAL -> context.getString(R.string.settings_bt_current_manual, address ?: "")
             BluetoothSource.USB_ADAPTER -> context.getString(R.string.wireless_address_used_usb, address ?: "")
+            BluetoothSource.WIRED_OVERRIDE -> context.getString(R.string.settings_bt_current_wired_override, address ?: "")
             BluetoothSource.WIRED_LOCAL -> context.getString(R.string.settings_bt_current_wired_local, address ?: "")
             BluetoothSource.UNAVAILABLE -> context.getString(R.string.settings_bt_current_unavailable)
         }
-        inner.addView(context.textView(source + "\n" + context.getString(R.string.settings_bt_hint), sizeSp = 12f, color = palette.muted).apply {
+        val hintRes = if (wiredIdentity) R.string.settings_bt_wired_hint else R.string.settings_bt_hint
+        inner.addView(context.textView(source + "\n" + context.getString(hintRes), sizeSp = 12f, color = palette.muted).apply {
             setPadding(0, context.dp(4f), 0, 0)
         })
 
@@ -614,7 +673,7 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
                 AlertDialog.Builder(menu.platformContext)
                     .setTitle(R.string.settings_bt_move_wired)
                     .setMessage(
-                        if (current.source == BluetoothSource.WIRED_LOCAL) R.string.settings_bt_replace_wired_confirm
+                        if (settings.hasSavedWiredAddress()) R.string.settings_bt_replace_wired_confirm
                         else R.string.settings_bt_move_wired_confirm,
                     )
                     .setNegativeButton(android.R.string.cancel, null)
@@ -631,7 +690,7 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
                 topMargin = context.dp(8f)
             })
         }
-        if (current.source == BluetoothSource.WIRED_LOCAL) {
+        if (settings.hasSavedWiredAddress()) {
             inner.addView(actionButton(context, context.getString(R.string.settings_bt_reset_wired)) {
                 AlertDialog.Builder(menu.platformContext)
                     .setTitle(R.string.settings_bt_reset_wired)
@@ -670,13 +729,15 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
 
     // ---------- 启动 ----------
 
-    private fun bootRows(settings: AppSettings, rebuild: () -> Unit): List<View> {
+    private fun bootRows(rebuild: () -> Unit): List<View> {
         val rows = mutableListOf<View>()
-
         val enabled = BootStart.isEnabled(context)
-        val silent = BootStart.isSilent(context)
         val wirelessPrefs = WirelessPreferences(context)
-
+        val usbDiscoverAvailable = !wirelessPrefs.wiredOnly && wirelessPrefs.usbBluetooth &&
+            UsbBootDiscoveryPolicy.availableOn(Build.VERSION.SDK_INT)
+        val systemAutoAvailable = !wirelessPrefs.wiredOnly && !wirelessPrefs.usbBluetooth
+        val wireless = (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.wirelessIfCreated
+        rows += settingSection(R.string.settings_section_boot_behavior)
         rows += switchRow(
             context = context,
             title = context.getString(R.string.settings_boot),
@@ -684,78 +745,82 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
             checked = enabled,
         ) { value ->
             BootStart.setEnabled(context, value)
+            wireless?.onUsbDiscoverySettingsChanged()
             rebuild()
         }
-
-        // 自动连接手机。
-        rows += switchRow(
-            context = context,
-            title = context.getString(R.string.settings_wireless_connect_on_bt),
-            description = context.getString(R.string.settings_wireless_connect_on_bt_hint),
-            checked = wirelessPrefs.connectOnBluetooth,
-        ) { value ->
-            wirelessPrefs.connectOnBluetooth = value
-            (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.wireless?.onConnectOnBluetoothChanged()
-            rebuild()
+        if (enabled) {
+            rows += switchRow(
+                context = context,
+                title = context.getString(R.string.settings_boot_silent),
+                description = context.getString(R.string.settings_boot_silent_hint),
+                checked = BootStart.isSilent(context),
+            ) { value ->
+                BootStart.setSilent(context, value)
+                rebuild()
+            }
+        }
+        if (usbDiscoverAvailable) {
+            rows += switchRow(
+                context = context,
+                title = context.getString(R.string.settings_usb_boot_discovery),
+                description = context.getString(R.string.settings_usb_boot_discovery_hint),
+                checked = wirelessPrefs.usbBootDiscovery,
+            ) { value ->
+                wirelessPrefs.usbBootDiscovery = value
+                wireless?.onUsbDiscoverySettingsChanged()
+                rebuild()
+            }
+        } else if (systemAutoAvailable) {
+            rows += switchRow(
+                context = context,
+                title = context.getString(R.string.settings_wireless_connect_on_bt),
+                description = context.getString(R.string.settings_wireless_connect_on_bt_hint),
+                checked = wirelessPrefs.connectOnBluetooth,
+            ) { value ->
+                wirelessPrefs.connectOnBluetooth = value
+                wireless?.onConnectOnBluetoothChanged()
+                rebuild()
+            }
         }
 
-        // 开机静默连接。
-        rows += switchRow(
-            context = context,
-            title = context.getString(R.string.settings_boot_silent),
-            description = context.getString(R.string.settings_boot_silent_hint),
-            checked = silent,
-        ) { value ->
-            BootStart.setSilent(context, value)
-            rebuild()
-        }
-
-        // 悬浮窗权限状态。
-        if (BootStartPolicy.overlayRequired(Build.VERSION.SDK_INT)) {
-            if (BootStart.canDrawOverlays(context)) {
-                rows += rowDescription(context, context.getString(R.string.settings_boot_overlay_granted))
-            } else {
+        val usesBackgroundStart = enabled || (usbDiscoverAvailable && wirelessPrefs.usbBootDiscovery) ||
+            (systemAutoAvailable && wirelessPrefs.connectOnBluetooth)
+        if (usesBackgroundStart) {
+            rows += settingSection(R.string.settings_section_boot_permissions)
+            if (BootStartPolicy.overlayRequired(Build.VERSION.SDK_INT) && !BootStart.canDrawOverlays(context)) {
                 rows += settingsRow(
                     context,
+                    context.getString(R.string.settings_boot_overlay_title),
                     context.getString(R.string.settings_boot_overlay_missing),
-                    null,
                     actionButton(context, context.getString(R.string.settings_boot_open_app_settings)) {
                         openFirstAvailable(listOf(BootStart.overlaySettingsIntent(context), BootStart.appDetailsIntent(context)))
                     },
                 )
             }
-        } else {
-            rows += rowDescription(context, context.getString(R.string.settings_boot_overlay_not_needed, Build.VERSION.RELEASE))
+            val byd = BootStart.bydAutostartIntent(context)
+            rows += if (byd != null) {
+                settingsRow(
+                    context,
+                    context.getString(R.string.settings_boot_byd_title),
+                    context.getString(R.string.settings_boot_byd_note),
+                    actionButton(context, context.getString(R.string.settings_boot_open_byd)) {
+                        openFirstAvailable(listOf(byd, BootStart.appDetailsIntent(context)))
+                    },
+                )
+            } else {
+                settingsRow(
+                    context,
+                    context.getString(R.string.settings_boot_autostart_title),
+                    context.getString(R.string.settings_boot_autostart_note),
+                    actionButton(context, context.getString(R.string.settings_boot_open_app_settings)) {
+                        openFirstAvailable(listOf(BootStart.appDetailsIntent(context)))
+                    },
+                )
+            }
         }
-
-        // 自启动管理。
-        val byd = BootStart.bydAutostartIntent(context)
-        if (byd != null) {
-            rows += settingsRow(
-                context,
-                context.getString(R.string.settings_boot_byd_title),
-                context.getString(R.string.settings_boot_byd_note),
-                actionButton(context, context.getString(R.string.settings_boot_open_byd)) {
-                    openFirstAvailable(listOf(byd, BootStart.appDetailsIntent(context)))
-                },
-            )
-        } else {
-            rows += settingsRow(
-                context,
-                context.getString(R.string.settings_boot_autostart_title),
-                context.getString(R.string.settings_boot_autostart_note),
-                actionButton(context, context.getString(R.string.settings_boot_open_app_settings)) {
-                    openFirstAvailable(listOf(BootStart.appDetailsIntent(context)))
-                },
-            )
+        if (enabled) {
+            BootStart.lastRecord(context)?.let { record -> rows += rowDescription(context, lastBootText(record)) }
         }
-
-        // 上次开机的结果。
-        val record = BootStart.lastRecord(context)
-        if (enabled && record != null) {
-            rows += rowDescription(context, lastBootText(record))
-        }
-
         return rows
     }
 
@@ -960,6 +1025,16 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
     // ---------- 诊断 ----------
 
     private fun diagnosticRows(): List<View> {
+        val logSettings = AppSettings(context)
+        val recording = switchRow(
+            context = context,
+            title = context.getString(R.string.settings_log_record),
+            description = context.getString(R.string.settings_log_record_summary),
+            checked = logSettings.diagnosticLoggingEnabled,
+        ) { enabled ->
+            DiagnosticLog.setRecordingEnabled(enabled)
+            logSettings.diagnosticLoggingEnabled = enabled
+        }
         val view = settingsRow(
             context,
             context.getString(R.string.settings_log_open),
@@ -999,7 +1074,7 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
             context.getString(R.string.settings_bluetooth_test_summary),
             actionButton(context, context.getString(R.string.settings_bluetooth_test)) { runBluetoothTest() },
         )
-        return listOf(view, clear, export, share, bluetooth)
+        return listOf(recording, view, clear, export, share, bluetooth)
     }
 
     /**
@@ -1046,13 +1121,26 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
             .setTitle(R.string.log_clear)
             .setMessage(R.string.log_clear_confirm)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.action_clear) { _, _ ->
-                val cleared = DiagnosticLog.clear()
-                if (cleared) onCleared()
-                val message = if (cleared) R.string.log_cleared else R.string.log_clear_failed
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            .setNeutralButton(R.string.log_clear_connection_only) { _, _ ->
+                clearDiagnosticLog(includeCrash = false, onCleared)
+            }
+            .setPositiveButton(R.string.log_clear_all) { _, _ ->
+                clearDiagnosticLog(includeCrash = true, onCleared)
             }
             .show()
+    }
+
+    private fun clearDiagnosticLog(includeCrash: Boolean, onCleared: () -> Unit) {
+        val result = clearDiagnosticLogs(includeCrash, DiagnosticLog::clear) { CrashDiagnosticLog.clear(context) }
+        if (result != LogClearResult.NONE) onCleared()
+        val message = when (result) {
+            LogClearResult.CONNECTION_ONLY -> R.string.log_cleared
+            LogClearResult.BOTH -> R.string.log_all_cleared
+            LogClearResult.CRASH_FAILED -> R.string.log_crash_clear_failed
+            LogClearResult.CONNECTION_FAILED -> R.string.log_connection_clear_failed
+            LogClearResult.NONE -> R.string.log_clear_failed
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun openDiagnosticLog() {

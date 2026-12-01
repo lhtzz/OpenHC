@@ -14,7 +14,10 @@ enum class BluetoothSource {
     /** 通过 HCI Read BD_ADDR 从 USB 蓝牙棒读取。 */
     USB_ADAPTER,
 
-    /** 只作为 OpenHC 的有线身份，绝不用于无线广播、RFCOMM 或蓝牙配对。 */
+    /** 车主明确保存的仅有线地址；其优先级不受插拔蓝牙棒影响。 */
+    WIRED_OVERRIDE,
+
+    /** 本安装生成并保存的虚拟地址，只作有线兜底。 */
     WIRED_LOCAL,
 
     /** 没有可用地址：无线不能启动；有线若无法保存专用地址，回退原来的占位规则。 */
@@ -84,23 +87,28 @@ object BluetoothAddressPolicy {
     }
 
     /**
-     * 已保存的有线身份优先，之后给无线填写真实地址也不会改变有线配对。还没有有线专用身份时，
-     * 沿用现有手填地址（包括 v286 的配置），再尝试系统读取和新建。
-     *
+     * 明确指定的仅有线地址优先，其次是原有手填和车机系统地址。它们都没有时才用蓝牙棒真实地址。
+     * 不用自动生成的旧地址挡住硬件地址；旧地址仍保留，拔掉蓝牙棒后可以继续兜底。
      * [createLocal] 只能交回已经持久化的值；设置页预览时不生成。
      */
     internal fun chooseForWired(
         systemProperty: String?,
         manual: String?,
         savedLocal: String?,
+        explicitLocal: Boolean = false,
+        usbAddress: String? = null,
         createLocal: () -> String? = { null },
     ): BluetoothChoice {
-        normalize(savedLocal)?.let { return BluetoothChoice(it, BluetoothSource.WIRED_LOCAL) }
-        normalize(manual)?.let { return BluetoothChoice(it, BluetoothSource.MANUAL) }
-        val system = choose(systemProperty, null)
+        val saved = normalize(savedLocal)
+        if (explicitLocal && saved != null) return BluetoothChoice(saved, BluetoothSource.WIRED_OVERRIDE)
+        val system = choose(systemProperty, manual)
         if (system.address != null) return system
-        return normalize(createLocal())?.let { BluetoothChoice(it, BluetoothSource.WIRED_LOCAL) } ?: system
+        normalize(usbAddress)?.let { return BluetoothChoice(it, BluetoothSource.USB_ADAPTER) }
+        return (saved ?: normalize(createLocal()))?.let { BluetoothChoice(it, BluetoothSource.WIRED_LOCAL) } ?: system
     }
+
+    /** 旧版两个来源共用一个键，且只有生成器固定用 02 开头；旧的 02 手填值可重新设为仅有线。 */
+    internal fun legacyWiredAddressWasExplicit(saved: String?): Boolean = normalize(saved)?.startsWith("02:") == false
 
     /** 每套安装独立生成的本地管理单播值，仅用于有线身份；不是实际蓝牙硬件地址。 */
     internal fun newWiredLocalAddress(random: SecureRandom = SecureRandom()): String {

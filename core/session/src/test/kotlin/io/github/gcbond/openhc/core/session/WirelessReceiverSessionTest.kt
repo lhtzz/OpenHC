@@ -1,5 +1,9 @@
 package io.github.gcbond.openhc.core.session
 
+import io.github.gcbond.openhc.core.auth.AuthFailure
+import io.github.gcbond.openhc.core.auth.AuthJsonBoundaryException
+import io.github.gcbond.openhc.core.auth.HiCarAuthAction
+import io.github.gcbond.openhc.core.common.MalformedMessageException
 import io.github.gcbond.openhc.core.hisight.AccessUnitSink
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.core.nearby.NearbySession
@@ -16,9 +20,12 @@ import kotlin.test.assertTrue
 /** 用假的层和假的平台结果驱动无线编排器：交接顺序、各步的拒绝与超时、结束时的关闭顺序。 */
 class WirelessReceiverSessionTest {
 
-    private class Driver(timeouts: WirelessTimeouts = WirelessTimeouts()) {
+    private class Driver(
+        timeouts: WirelessTimeouts = WirelessTimeouts(),
+        trustedReconnectOnly: Boolean = false,
+    ) {
         val layers = FakeWirelessLayers()
-        val config = WirelessSynthetic.config(timeouts)
+        val config = WirelessSynthetic.config(timeouts, trustedReconnectOnly = trustedReconnectOnly)
         val session = WirelessReceiverSession(config, AccessUnitSink { }, layers)
         var now = 1_000L
         val rfcomm = HashMap<WirelessChannel, WirelessAction.ListenRfcomm>()
@@ -183,6 +190,46 @@ class WirelessReceiverSessionTest {
 
     private val controlUuid = NearbySession.BLUETOOTH_SERVICE_UUID.toString()
     private val subchannelUuid = NearbySession.DEFAULT_SUBCHANNEL_UUID.toString()
+
+    @Test
+    fun trustedOnlyListenerAnnouncesReadinessWithoutPairingOrOpeningWifi() {
+        val d = Driver(trustedReconnectOnly = true)
+        assertEquals(listOf("rfcomm-listen BLUETOOTH_CONTROL $controlUuid"), d.start())
+        assertEquals(listOf("event TrustedReconnectReady"), d.btListening(WirelessChannel.BLUETOOTH_CONTROL, 1))
+        assertFalse(d.config.authConfig(null).allowPinPairing)
+        assertTrue(d.outputs.none { it is WirelessEvent.PairingReady })
+        assertNull(d.network)
+    }
+
+    @Test
+    fun retryHintIsOnlyForAnInvalidBoundaryAfterAnExistingTrustedDeviceHandshake() {
+        fun readyForAuth(trustedOnly: Boolean, hello: Boolean = true): Driver = Driver(trustedReconnectOnly = trustedOnly).apply {
+            start()
+            connectBluetooth()
+            btData(WirelessChannel.BLUETOOTH_CONTROL, "hello")
+            btListening(WirelessChannel.BLUETOOTH_AUTH, 5)
+            btAccepted(WirelessChannel.BLUETOOTH_AUTH)
+            if (hello) btData(WirelessChannel.BLUETOOTH_AUTH, "hello-trusted")
+        }
+        fun failure(d: Driver, cause: Throwable?): WirelessEndReason.Failed {
+            d.layers.auth.onFeed = { throw MalformedMessageException("synthetic malformed auth data", cause) }
+            d.btData(WirelessChannel.BLUETOOTH_AUTH, "bad frame")
+            assertNull(d.network)
+            return assertIs<WirelessEndReason.Failed>(d.ended())
+        }
+        val trusted = failure(readyForAuth(true), AuthJsonBoundaryException())
+        assertEquals(WirelessStep.AUTH, trusted.step)
+        assertEquals(WirelessEndReason.RetryHint.TRUSTED_AUTH_JSON_BOUNDARY, trusted.retryHint)
+        assertNull(failure(readyForAuth(false), AuthJsonBoundaryException()).retryHint)
+        assertNull(failure(readyForAuth(true, hello = false), AuthJsonBoundaryException()).retryHint)
+        assertNull(failure(readyForAuth(true), null).retryHint)
+
+        val rejected = readyForAuth(true)
+        rejected.layers.auth.onFeed = { listOf(HiCarAuthAction.Failed(AuthFailure.NotTrusted)) }
+        rejected.btData(WirelessChannel.BLUETOOTH_AUTH, "auth rejected")
+        assertIs<WirelessEndReason.AuthFailed>(rejected.ended())
+        assertNull(rejected.network)
+    }
 
     @Test
     fun handoffOrder() {
@@ -608,6 +655,12 @@ class WirelessReceiverSessionTest {
             ),
             d.btClosed(WirelessChannel.BLUETOOTH_CONTROL),
         )
+        assertEquals(WirelessEndReason.RetryHint.CONTROL_CLOSED_BEFORE_WIFI, assertIs<WirelessEndReason.Failed>(d.ended()).retryHint)
+        val early = Driver()
+        early.start()
+        early.connectBluetooth()
+        early.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        assertEquals(WirelessEndReason.RetryHint.CONTROL_CLOSED_BEFORE_WIFI, assertIs<WirelessEndReason.Failed>(early.ended()).retryHint)
     }
 
     @Test
@@ -619,7 +672,10 @@ class WirelessReceiverSessionTest {
         d.layers.bluetooth.onTickHandler = { now -> if (now >= 6_000) listOf(BluetoothOutput.HandshakeTimedOut) else emptyList() }
         assertEquals(6_000L, d.session.nextTickAtMillis)
         d.tick(6_000)
-        assertEquals("蓝牙控制通道失败（连上后 5 秒内握手没完成）", d.ended().toString())
+        val failure = assertIs<WirelessEndReason.Failed>(d.ended())
+        assertEquals("蓝牙控制通道失败（连上后 5 秒内握手没完成）", failure.toString())
+        assertEquals(WirelessEndReason.RetryHint.BLUETOOTH_HANDSHAKE_TIMEOUT, failure.retryHint)
+        assertNull(d.network)
     }
 
     @Test
@@ -645,6 +701,7 @@ class WirelessReceiverSessionTest {
         val d = Driver()
         d.toWifiListening()
         d.listening(SessionChannel.CONTROL, 40100)
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "mac")
         assertEquals(21_000L, d.session.nextTickAtMillis)
         assertEquals(emptyList(), d.tick(20_999))
         assertEquals(
@@ -654,11 +711,83 @@ class WirelessReceiverSessionTest {
             ),
             d.tick(21_000),
         )
+        assertEquals(WirelessEndReason.RetryHint.PHONE_JOIN_TIMEOUT, assertIs<WirelessEndReason.Failed>(d.ended()).retryHint)
         // 手机按时连上就不再计时（只剩内嵌编排器的握手计时）。
         val ok = Driver()
         ok.toWifiConnected()
         ok.layers.wifi.nearby.nextTickAtMillis = 6_000
         assertEquals(6_000L, ok.session.nextTickAtMillis)
+    }
+
+    @Test
+    fun oldUsbHandoffRetriesMacOnceThenGivesThePhoneItsFullWindowToJoin() {
+        val d = Driver(WirelessTimeouts(peerWifiAddressMillis = 8000, peerWifiAddressRetryMillis = 2500))
+        d.toWifiListening()
+        val request = d.listening(SessionChannel.CONTROL, 40100)
+        assertEquals("rfcomm-write BLUETOOTH_CONTROL mac?", request.first())
+        assertIs<WirelessEvent.HandoffProgress>(d.outputs.last())
+        assertEquals(3500L, d.session.nextTickAtMillis)
+        assertTrue(d.tick(3499).isEmpty())
+        val retry = d.tick(3500)
+        assertEquals("rfcomm-write BLUETOOTH_CONTROL mac?", retry.first())
+        assertEquals(WirelessEvent.HandoffProgress.Point.PEER_ADDRESS_RETRY,
+            assertIs<WirelessEvent.HandoffProgress>(d.outputs.last()).point)
+        assertEquals(9000L, d.session.nextTickAtMillis)
+        assertTrue(d.tick(6000).isEmpty())
+        d.now = 8500
+        assertEquals(listOf("rfcomm-write BLUETOOTH_CONTROL info", "event ConnectionInfoSent(40100，信道 149)"),
+            d.btData(WirelessChannel.BLUETOOTH_CONTROL, "mac"))
+        assertEquals(28_500L, d.session.nextTickAtMillis)
+        assertTrue(d.tick(28_499).isEmpty())
+        d.tick(28_500)
+        assertEquals(WirelessEndReason.RetryHint.PHONE_JOIN_TIMEOUT, assertIs<WirelessEndReason.Failed>(d.ended()).retryHint)
+    }
+
+    @Test
+    fun missingMacDoesNotClaimThePhoneFailedToJoinAfterReceivingParameters() {
+        val d = Driver(WirelessTimeouts(peerWifiAddressMillis = 8000, peerWifiAddressRetryMillis = 2500))
+        d.toWifiListening()
+        d.listening(SessionChannel.CONTROL, 40100)
+        assertTrue(d.tick(8999).none { it.startsWith("event Ended") })
+        d.tick(9000)
+        val reason = assertIs<WirelessEndReason.Failed>(d.ended())
+        assertEquals(WirelessStep.PEER_WIFI_ADDRESS, reason.step)
+        assertEquals(WirelessEndReason.RetryHint.PEER_WIFI_ADDRESS_TIMEOUT, reason.retryHint)
+        assertTrue(d.outputs.none { it is WirelessEvent.ConnectionInfoSent })
+    }
+
+    @Test
+    fun receivingMacCancelsTheAddressRetryAndNoSecondSetOfParametersIsSent() {
+        val d = Driver(WirelessTimeouts(peerWifiAddressMillis = 8000, peerWifiAddressRetryMillis = 2500))
+        d.toWifiListening()
+        d.listening(SessionChannel.CONTROL, 40100)
+        d.now = 1200
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "mac")
+        assertTrue(d.tick(3500).isEmpty())
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "mac")
+        assertEquals(1, d.outputs.count { it is WirelessEvent.ConnectionInfoSent })
+        d.accepted(SessionChannel.CONTROL)
+        assertTrue(d.tick(21_200).none { it.contains("未回复 WiFi 地址") || it.contains("手机加入 WiFi失败") })
+    }
+
+    @Test
+    fun negotiationDeadlineStartsAtHotspotReadyAndReportsWhichSideOfTheExchangeIsMissing() {
+        for (request in listOf(false, true)) {
+            val d = Driver(WirelessTimeouts(wifiNegotiationMillis = 20_000))
+            d.toAuthenticated()
+            d.networkReady(d.hotspotNetwork())
+            if (request) d.btData(WirelessChannel.BLUETOOTH_CONTROL, "nego")
+            assertEquals(21_000L, d.session.nextTickAtMillis)
+            assertTrue(d.tick(20_999).isEmpty())
+            d.tick(21_000)
+            val reason = assertIs<WirelessEndReason.Failed>(d.ended())
+            assertEquals(WirelessEndReason.RetryHint.WIFI_NEGOTIATION_TIMEOUT, reason.retryHint)
+            assertTrue(reason.detail.contains(if (request) "没收到手机确认" else "没发 WiFi 协商请求"))
+        }
+        val accepted = Driver(WirelessTimeouts(wifiNegotiationMillis = 20_000))
+        accepted.toWifiListening()
+        assertNull(accepted.session.nextTickAtMillis)
+        assertTrue(accepted.tick(21_000).none { it.startsWith("event Ended") })
     }
 
     @Test

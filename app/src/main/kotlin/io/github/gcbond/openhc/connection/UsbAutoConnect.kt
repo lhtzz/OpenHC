@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.update
  * 安卓的 USB 授权按设备实例记：手机收到 carInfo 后重新枚举成 USB 网卡，算另一台设备，所以每次连接要授权两次，
  * 而且授权只在这次插入内有效。只有应用在清单里给这种设备声明了 `USB_DEVICE_ATTACHED` 过滤器（组件启用着），
  * 系统的授权框和「要用 OpenHC 打开吗」框才带「默认使用」勾选框；勾过以后同样的设备再插上，系统当场授权并拉起
- * [MainActivity]，由它开始连接，不再弹框。
+ * [PhoneUsbAttachActivity]。仅当无线未占用投屏连接且需要前台界面时才转交 [MainActivity]，不重复申请授权。
  *
  * - 「默认使用」按设备的完整属性记：手机的普通状态和 USB 网卡状态各要勾一次，换手机要重新勾。
  * - 开关关着时过滤器别名停用：系统不再认为 OpenHC 能处理这种设备，插线不会拉起应用，框里也没有「默认使用」。
@@ -54,7 +54,7 @@ internal object UsbAutoConnect {
         mutableChanges.update { it + 1 }
     }
 
-    /** 清单里挂 USB 过滤器的别名，指向 [MainActivity]。别名的类名按命名空间解析，和 MainActivity 同包。 */
+    /** 已有别名和设备过滤器不迁移；类名仍在 MainActivity 的命名空间，由它指向无界面接入入口。 */
     private fun component(context: Context) =
         ComponentName(context.packageName, MainActivity::class.java.name.substringBeforeLast('.') + ALIAS_SIMPLE_NAME)
 

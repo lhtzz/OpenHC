@@ -16,9 +16,11 @@ internal object UsbBluetoothHardware {
 
     data class Profile(val knownCm591: Boolean, val pipes: List<Pipes>)
 
+    fun isCm591(vendorId: Int, productId: Int) = vendorId == 0x10d7 && productId == 0xb012
+
     fun classify(device: UsbDeviceDescription): Profile? {
         if (HuaweiPhone.isHuaweiVendor(device.vendorId)) return null
-        val knownCm591 = device.vendorId == 0x10d7 && device.productId == 0xb012
+        val knownCm591 = isCm591(device.vendorId, device.productId)
         if (knownCm591) {
             // 保留 CM591 的兼容路径：优先标准接口，允许厂商类，只要求找到原来的三个端点。
             val pipes = device.interfaces.sortedByDescending { it.isStandardHci }.mapNotNull { it.hciPipes(strict = false) }

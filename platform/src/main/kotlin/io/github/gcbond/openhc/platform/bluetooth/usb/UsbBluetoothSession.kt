@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.util.Base64
 import io.github.gcbond.openhc.platform.bluetooth.RfcommEndpoint
 import io.github.gcbond.openhc.platform.bluetooth.RfcommEvents
+import io.github.gcbond.openhc.platform.bluetooth.usb.UsbBluetoothTrace.Stage
 import io.github.gcbond.openhc.platform.usb.UsbCompat
 import io.github.gcbond.openhc.platform.usb.UsbDescriber
 import java.io.Closeable
@@ -21,14 +22,24 @@ import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
-/** One manually started Classic Bluetooth host for an eligible USB controller. */
+/** Classic Bluetooth transport; boot discovery uses CM591 and existing permissions and link keys only. */
 class UsbBluetoothSession(
     context: Context,
     private val name: String,
     private val callback: Callback,
+    private val bootDiscovery: Boolean = false,
     private val log: (String) -> Unit,
 ) : Closeable {
+    enum class Cm591Availability(val description: String) {
+        MISSING("未枚举到 CM591（10D7:B012）"),
+        MULTIPLE("插有多只 CM591，不能自动选择"),
+        NO_PERMISSION("车机没授予 CM591 的 USB 访问权"),
+        USB_UNAVAILABLE("车机 USB 主机接口不可用"),
+        READY("CM591 已获 USB 授权"),
+    }
+
     interface Callback {
         fun onReady(source: UsbBluetoothSession, address: String)
         fun onClosed(source: UsbBluetoothSession, problem: String?)
@@ -50,6 +61,7 @@ class UsbBluetoothSession(
     private var permissionIntent: PendingIntent? = null
     private var permissionDeadline = 0L
     private var transport: UsbBtHci? = null
+    private var discovery: UsbBleDiscovery? = null
     private var keys: SharedPreferences? = null
     private var localAddress: String? = null
     private var scanning = false
@@ -59,6 +71,7 @@ class UsbBluetoothSession(
     private var phone: Link? = null
     private var serviceHandle = 0x10000L
     private val endpoints = linkedMapOf<Int, UsbRfcommEndpoint>()
+    private val trace = UsbBluetoothTrace(log)
 
     private data class Candidate(val device: UsbDevice, val profile: UsbBluetoothHardware.Profile) {
         val label: String get() = if (profile.knownCm591) "CM591（${device.idText()}）" else "标准 HCI 蓝牙棒（${device.idText()}）"
@@ -72,9 +85,11 @@ class UsbBluetoothSession(
         val handle: Int,
         val l2cap: L2capLayer,
         var encrypted: Boolean,
+        val connectedAt: Long,
         var securityDeadline: Long,
     ) {
         var encryptionRequested = false
+        var receivedAclData = false
     }
 
     fun start() {
@@ -89,6 +104,22 @@ class UsbBluetoothSession(
     fun listen(serviceName: String, uuid: UUID, events: RfcommEvents): RfcommEndpoint =
         UsbRfcommEndpoint(serviceName, uuid, events, ::post, ::postDelayed, ::openListener, ::retire)
 
+    /** 只有开机模式且经典蓝牙监听已打开时，才向控制器提交 BLE 发现广播。回调在 USB 工作线程。 */
+    fun startDiscovery(data: ByteArray, onResult: (String?) -> Unit) {
+        val snapshot = data.copyOf()
+        post {
+            val beacon = discovery
+            val problem = when {
+                !bootDiscovery || beacon == null -> "当前没有可用的 USB BLE 广播会话"
+                !scanning || endpoints.values.none(UsbRfcommEndpoint::canAccept) -> "USB 经典蓝牙监听还未就绪"
+                else -> beacon.start(snapshot)
+            }
+            onResult(problem)
+        }
+    }
+
+    fun stopDiscovery() = post { stopDiscoveryOnWorker(resetOnFailure = false) }
+
     override fun close() {
         stopRequested.set(true)
         handler?.post { finish(null) }
@@ -100,10 +131,9 @@ class UsbBluetoothSession(
         manager = app.getSystemService(Context.USB_SERVICE) as? UsbManager
             ?: throw IOException("车机未提供 USB 主机接口")
         val connected = manager.deviceList.values
-        val candidates = connected.mapNotNull { device ->
-            UsbBluetoothHardware.classify(UsbDescriber.describe(device))?.let { Candidate(device, it) }
-        }
+        val candidates = candidates(connected, cm591Only = bootDiscovery)
         if (candidates.isEmpty()) {
+            if (bootDiscovery) throw IOException("开机发现需要一只可用的 CM591（10D7:B012）")
             log("未发现支持的 HCI 接口；当前 USB ID：${connected.map { it.idText() }.distinct().take(12).joinToString().ifEmpty { "无" }}")
             throw IOException("未识别到 USB 蓝牙棒：请插入 CM591（10D7:B012）或带标准 HCI 接口的经典蓝牙棒")
         }
@@ -116,9 +146,11 @@ class UsbBluetoothSession(
         UsbCompat.register(app, receiver, filter, checkNotNull(handler))
         receiverRegistered = true
         if (manager.hasPermission(device)) {
+            log("USB 蓝牙棒已有系统授权，本次不再申请")
             openDevice(selected)
         } else {
-            log("等待 USB 蓝牙授权")
+            if (bootDiscovery) throw IOException("CM591 未获系统授权，开机发现不弹框；请手动开始无线连接")
+            log("USB 蓝牙棒当前无系统授权，向车机申请")
             permissionDeadline = now() + PERMISSION_TIMEOUT_MS
             val request = UsbCompat.permissionIntent(app, permissionAction)
             permissionIntent = request
@@ -157,10 +189,12 @@ class UsbBluetoothSession(
 
     private fun openDevice(selected: Candidate) {
         handler?.removeCallbacks(permissionPoll)
+        val justRequested = permissionIntent != null
         permissionIntent?.cancel()
         permissionIntent = null
         checkPresent(selected)
         if (stopRequested.get()) return finish(null)
+        if (justRequested) log("USB 蓝牙棒已获系统授权")
         val connection = manager.openDevice(selected.device) ?: throw IOException("无法打开已授权的 USB 蓝牙棒")
         val adapter = try {
             UsbBtHci.open(selected.device, connection, selected.profile)
@@ -173,6 +207,13 @@ class UsbBluetoothSession(
         if (stopRequested.get()) return finish(null)
         localAddress = address
         keys = app.getSharedPreferences("usb_bluetooth_link_keys", Context.MODE_PRIVATE)
+        if (bootDiscovery) {
+            val hasKey = keys?.all?.any { (id, key) ->
+                id.startsWith("$address/") && decodeLinkKey(key as? String)?.let { it.fill(0); true } == true
+            } == true
+            if (!hasKey) throw IOException("这只 CM591 没有保存经典蓝牙配对记录，请先手动扫码投屏一次")
+            discovery = UsbBleDiscovery { opcode, params -> adapter.sendCommand(opcode, params, 900) }
+        }
         nextPresenceCheck = now() + PRESENCE_POLL_MS
         log("${selected.label}初始化完成，已读取蓝牙地址")
         callback.onReady(this, address)
@@ -194,8 +235,26 @@ class UsbBluetoothSession(
                 is UsbBtHci.HciResult.Ok -> Unit
                 is UsbBtHci.HciResult.Failed -> throw IOException("USB 蓝牙不可发现：${result.reason}")
             }
+            if (selectedDevice?.profile?.knownCm591 == false) logScanMode(adapter)
+            trace.listening(now())
         }
         if (!endpoint.listenerClosed && !stopRequested.get()) endpoint.listening()
+    }
+
+    private fun logScanMode(adapter: UsbBtHci) {
+        when (val result = adapter.sendCommand(HciProtocol.OP_READ_SCAN_ENABLE, timeoutMs = 900)) {
+            is UsbBtHci.HciResult.Ok -> {
+                val scan = HciProtocol.parseScanEnable(result.value)
+                if (scan == null) {
+                    log("经典蓝牙扫描读回格式异常，无法确认发现和接入状态")
+                } else {
+                    val inquiry = if (scan and HciProtocol.SCAN_INQUIRY != 0) "开" else "关"
+                    val page = if (scan and HciProtocol.SCAN_PAGE != 0) "开" else "关"
+                    log("经典蓝牙扫描读回 0x${scan.toString(16)}（发现=$inquiry，接入=$page）")
+                }
+            }
+            is UsbBtHci.HciResult.Failed -> log("经典蓝牙扫描状态未能读回：${result.reason}")
+        }
     }
 
     private fun retire(endpoint: UsbRfcommEndpoint) {
@@ -203,6 +262,7 @@ class UsbBluetoothSession(
             endpoints.remove(endpoint.channel)
         }
         if (scanning && endpoints.values.none { !it.listenerClosed }) {
+            trace.noLongerListening()
             val result = transport?.sendCommand(HciProtocol.OP_WRITE_SCAN_ENABLE, byteArrayOf(0), 300)
             if (result is UsbBtHci.HciResult.Ok) scanning = false
         }
@@ -216,9 +276,13 @@ class UsbBluetoothSession(
                 checkPresent(checkNotNull(selectedDevice))
                 nextPresenceCheck = elapsed + PRESENCE_POLL_MS
             }
-            if (incomingAddress != null && elapsed >= incomingDeadline) incomingAddress = null
+            if (incomingAddress != null && elapsed >= incomingDeadline) {
+                incomingAddress = null
+                trace.note(Stage.TIMEOUT, "USB 蓝牙已接受请求，但等待 ACL 建立超时")
+            }
             adapter.pollEvent(if (phone == null) USB_POLL_MS else 0)?.let { processEvent(adapter, it) }
             drainEvents(adapter)
+            if (endpoints.values.any(UsbRfcommEndpoint::canAccept)) trace.tick(now())
             phone?.let { current ->
                 val packets = adapter.pollAclPackets(USB_POLL_MS)
                 // Disconnect also arrives on the interrupt pipe. Process it before queued ACL data.
@@ -226,7 +290,13 @@ class UsbBluetoothSession(
                 if (phone === current) {
                     for (packet in packets) {
                         if (stopRequested.get()) return@runCatchingStage
-                        if (packet.handle == current.handle) current.l2cap.onAclData(packet)
+                        if (packet.handle == current.handle) {
+                            if (!current.receivedAclData && bootDiscovery) {
+                                current.receivedAclData = true
+                                trace.note(Stage.ACL_DATA, "USB 蓝牙收到首个 ACL 数据（链路建立后 ${now() - current.connectedAt}ms）")
+                            }
+                            current.l2cap.onAclData(packet)
+                        }
                     }
                     if (!current.encrypted && now() >= current.securityDeadline) checkEncryption(adapter, current)
                 }
@@ -246,17 +316,27 @@ class UsbBluetoothSession(
         when (event.code) {
             HciProtocol.EVT_CONNECTION_REQUEST -> {
                 val request = HciProtocol.parseConnectionRequest(event) ?: return
+                trace.connectionRequest(request.linkType)
+                val known = !bootDiscovery || readLinkKey(request.bdAddr)?.let { it.fill(0); true } == true
                 val accept = request.linkType == 1 && phone == null && incomingAddress == null &&
-                    endpoints.values.any(UsbRfcommEndpoint::canAccept)
+                    known && endpoints.values.any(UsbRfcommEndpoint::canAccept)
                 if (accept) {
-                    val result = adapter.sendCommand(HciProtocol.OP_ACCEPT_CONNECTION_REQUEST, HciProtocol.encodeAcceptConnection(request.rawAddr))
-                    if (result is UsbBtHci.HciResult.Ok) {
-                        incomingAddress = request.bdAddr
-                        incomingDeadline = now() + INCOMING_TIMEOUT_MS
-                    } else {
-                        log("USB 蓝牙控制器未接受连接请求")
+                    when (val result = adapter.sendCommand(HciProtocol.OP_ACCEPT_CONNECTION_REQUEST, HciProtocol.encodeAcceptConnection(request.rawAddr))) {
+                        is UsbBtHci.HciResult.Ok -> {
+                            incomingAddress = request.bdAddr
+                            incomingDeadline = now() + INCOMING_TIMEOUT_MS
+                            trace.note(Stage.ACCEPT, "USB 蓝牙控制器已接受请求，等待建立 ACL")
+                        }
+                        is UsbBtHci.HciResult.Failed -> trace.note(Stage.ACCEPT, "USB 蓝牙控制器未接受请求：${result.reason}")
                     }
                 } else {
+                    val reason = when {
+                        request.linkType != 1 -> "不是 ACL 请求"
+                        phone != null || incomingAddress != null -> "已有正在接入的链路"
+                        !known -> "开机发现仅接受已有蓝牙配对的手机"
+                        else -> "RFCOMM 服务未就绪或已占用"
+                    }
+                    trace.note(Stage.REJECT, "本次不接受 USB 蓝牙请求：$reason")
                     adapter.sendCommand(HciProtocol.OP_REJECT_CONNECTION_REQUEST, request.rawAddr + 0x0f.toByte(), 750)
                 }
             }
@@ -271,6 +351,14 @@ class UsbBluetoothSession(
                 }
             }
             HciProtocol.EVT_AUTHENTICATION_COMPLETE -> onAuthenticated(adapter, event)
+            HciProtocol.EVT_SIMPLE_PAIRING_COMPLETE -> {
+                if (event.params.size != 7) return
+                val address = HciProtocol.parseBdAddrBytes(event.params, 1) ?: return
+                if (address == phone?.address || address == incomingAddress) {
+                    val status = event.params[0].toInt() and 255
+                    trace.note(Stage.PAIRING, "USB 蓝牙 SSP 完成事件（状态 0x${status.toString(16)}）")
+                }
+            }
             HciProtocol.EVT_ENCRYPTION_CHANGE, HciProtocol.EVT_ENCRYPTION_CHANGE_V2 -> {
                 val encryption = HciProtocol.parseEncryptionChange(event) ?: return
                 val current = phone?.takeIf { it.handle == encryption.handle } ?: return
@@ -289,19 +377,26 @@ class UsbBluetoothSession(
         val expected = address == incomingAddress
         if (expected) incomingAddress = null
         if (connected.status != 0) {
-            if (expected) log("USB 蓝牙 ACL 建立失败（状态 0x${connected.status.toString(16)}）")
+            if (expected || event.params[9] == 1.toByte()) {
+                trace.note(Stage.ACL, "USB 蓝牙 ACL 建立失败（状态 0x${connected.status.toString(16)}）")
+            }
             return
         }
         if (!expected || phone != null || event.params[9] != 1.toByte()) {
+            if (event.params[9] == 1.toByte()) trace.note(Stage.ACL, "USB 蓝牙 ACL 未对应已接受的请求，已安排断开")
             adapter.sendCommand(HciProtocol.OP_DISCONNECT, HciProtocol.encodeDisconnect(connected.handle), 750)
             return
         }
         val l2cap = L2capLayer(connected.handle, { handle, data -> adapter.sendAcl(handle, data) }, log)
-        val current = Link(address, connected.handle, l2cap, connected.encryptionEnabled, now() + AUTH_TIMEOUT_MS)
+        val connectedAt = now()
+        val current = Link(address, connected.handle, l2cap, connected.encryptionEnabled, connectedAt, connectedAt + AUTH_TIMEOUT_MS)
         phone = current
         l2cap.registerService(HciProtocol.L2CAP_PSM_SDP) { bearer ->
             val sdp = SdpServer { endpoints.values.mapNotNull(UsbRfcommEndpoint::serviceRecord) }
-            val receive: (ByteArray) -> Unit = { request -> l2cap.send(bearer, sdp.handle(request, bearer.peerMtu)) }
+            val receive: (ByteArray) -> Unit = { request ->
+                trace.note(Stage.SDP, "USB 蓝牙收到 SDP 服务查询（ACL 建立后 ${now() - current.connectedAt}ms）")
+                l2cap.send(bearer, sdp.handle(request, bearer.peerMtu))
+            }
             receive
         }
         l2cap.registerService(HciProtocol.L2CAP_PSM_RFCOMM) { bearer ->
@@ -310,13 +405,16 @@ class UsbBluetoothSession(
                 { channel -> endpoints[channel]?.canAccept() == true }, log,
             )
             rfcomm.onDlcOpened = { dlc ->
-                endpoints[dlc.serverChannel]?.accept(address, rfcomm, dlc, current.encrypted)
+                endpoints[dlc.serverChannel]?.let { endpoint ->
+                    trace.note(Stage.RFCOMM, "USB 蓝牙 RFCOMM 通道 ${dlc.serverChannel} 已打开（ACL 建立后 ${now() - current.connectedAt}ms）")
+                    endpoint.accept(address, rfcomm, dlc, current.encrypted)
+                }
             }
             rfcomm.onDlcClosed = { channel -> endpoints[channel]?.peerClosed(rfcomm) }
             l2cap.onClose(bearer, rfcomm::close)
             rfcomm::onRfcommFrame
         }
-        log("手机已连上 USB 蓝牙 ACL")
+        trace.note(Stage.ACL, "USB 蓝牙 ACL 已建立（加密=${if (current.encrypted) "已启用" else "尚未启用"}）")
         if (!current.encrypted) {
             securityCommand(adapter, HciProtocol.OP_AUTHENTICATION_REQUESTED, HciProtocol.encodeAuthenticationRequested(current.handle))
         }
@@ -327,6 +425,7 @@ class UsbBluetoothSession(
         val handle = (event.params[1].toInt() and 255) or ((event.params[2].toInt() and 15) shl 8)
         val current = phone?.takeIf { it.handle == handle && !it.encrypted && !it.encryptionRequested } ?: return
         val status = event.params[0].toInt() and 255
+        trace.note(Stage.AUTH, "USB 蓝牙认证完成事件（状态 0x${status.toString(16)}）")
         if (status == HciProtocol.STATUS_COMMAND_DISALLOWED) return
         if (status != 0) throw IOException("USB 蓝牙配对失败（状态 0x${status.toString(16)}）")
         current.encryptionRequested = true
@@ -355,7 +454,7 @@ class UsbBluetoothSession(
     private fun encrypted(current: Link) {
         if (current.encrypted) return
         current.encrypted = true
-        log("USB 蓝牙链路加密已启用")
+        trace.note(Stage.ENCRYPTION, "USB 蓝牙链路加密已启用")
         endpoints.values.toList().forEach { it.deliver(current.address) }
     }
 
@@ -372,6 +471,19 @@ class UsbBluetoothSession(
         val raw = event.params.copyOfRange(0, 6)
         val store = keys ?: return
         val keyName = "$localAddress/$address"
+        // 自动发现不创建或覆盖经典蓝牙密钥：过期或缺失都回到手动扫码处理。
+        if (bootDiscovery) when (event.code) {
+            HciProtocol.EVT_IO_CAPABILITY_REQUEST -> {
+                trace.note(Stage.PAIRING, "开机发现拒绝重新蓝牙配对，请手动扫码")
+                adapter.sendCommand(HciProtocol.OP_IO_CAPABILITY_REQUEST_NEGATIVE_REPLY, raw + 0x05.toByte())
+                return
+            }
+            HciProtocol.EVT_USER_CONFIRMATION_REQUEST -> {
+                adapter.sendCommand(HciProtocol.OP_USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY, raw)
+                return
+            }
+            HciProtocol.EVT_LINK_KEY_NOTIFICATION -> return
+        }
         when (event.code) {
             HciProtocol.EVT_IO_CAPABILITY_REQUEST -> adapter.sendCommand(
                 HciProtocol.OP_IO_CAPABILITY_REQUEST_REPLY,
@@ -383,9 +495,11 @@ class UsbBluetoothSession(
             }
             HciProtocol.EVT_PIN_CODE_REQUEST -> adapter.sendCommand(HciProtocol.OP_PIN_CODE_REQUEST_NEGATIVE_REPLY, raw)
             HciProtocol.EVT_LINK_KEY_REQUEST -> {
-                val key = store.getString(keyName, null)?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() }
-                if (key?.size == 16) {
-                    adapter.sendCommand(HciProtocol.OP_LINK_KEY_REQUEST_REPLY, HciProtocol.encodeLinkKeyReply(raw, key))
+                val key = readLinkKey(address)
+                if (key != null) {
+                    try {
+                        adapter.sendCommand(HciProtocol.OP_LINK_KEY_REQUEST_REPLY, HciProtocol.encodeLinkKeyReply(raw, key))
+                    } finally { key.fill(0) }
                 } else {
                     adapter.sendCommand(HciProtocol.OP_LINK_KEY_REQUEST_NEGATIVE_REPLY, raw)
                 }
@@ -405,6 +519,16 @@ class UsbBluetoothSession(
 
     private fun post(task: () -> Unit) {
         handler?.post { runCatchingStage(task) }
+    }
+
+    private fun readLinkKey(address: String): ByteArray? = decodeLinkKey(keys?.getString("$localAddress/$address", null))
+
+    private fun stopDiscoveryOnWorker(resetOnFailure: Boolean) {
+        val failure = discovery?.stop() ?: return
+        log("USB BLE 广播未确认停止：$failure")
+        if (resetOnFailure && transport?.sendCommand(HciProtocol.OP_RESET, timeoutMs = 750) is UsbBtHci.HciResult.Ok) {
+            log("已重置 USB 控制器以终止广播")
+        }
     }
 
     private fun postDelayed(delayMs: Long, task: () -> Unit) {
@@ -433,12 +557,14 @@ class UsbBluetoothSession(
         phone?.l2cap?.close()
         val adapter = transport
         if (adapter != null) {
+            stopDiscoveryOnWorker(resetOnFailure = true)
             // Even when Stop follows a connection immediately, stop being discoverable before releasing USB.
             if (scanning) runCatching { adapter.sendCommand(HciProtocol.OP_WRITE_SCAN_ENABLE, byteArrayOf(0), 300) }
             phone?.let { runCatching { adapter.sendCommand(HciProtocol.OP_DISCONNECT, HciProtocol.encodeDisconnect(it.handle), 300) } }
             runCatching { adapter.close() }
         }
         phone = null
+        discovery = null
         transport = null
         ACTIVE.compareAndSet(this, null)
         isTerminated = true
@@ -455,7 +581,73 @@ class UsbBluetoothSession(
         private const val INCOMING_TIMEOUT_MS = 5_000L
         private const val AUTH_TIMEOUT_MS = 35_000L
         private const val ENCRYPTION_TIMEOUT_MS = 5_000L
-        private val ACTIVE = java.util.concurrent.atomic.AtomicReference<UsbBluetoothSession?>(null)
+        private const val WIRED_ADDRESS_TIMEOUT_MS = 450
+        private val ACTIVE = AtomicReference<Any?>(null)
+        private val ADDRESS_PROBE = Any()
+
+        private fun candidates(devices: Collection<UsbDevice>, cm591Only: Boolean = false): List<Candidate> =
+            devices.mapNotNull { device ->
+                if (cm591Only && !UsbBluetoothHardware.isCm591(device.vendorId, device.productId)) return@mapNotNull null
+                UsbBluetoothHardware.classify(UsbDescriber.describe(device))?.let { Candidate(device, it) }
+            }
+
+        /**
+         * 供有线选车机身份，只读已授权且唯一优先的蓝牙棒。和无线共用占用闸门，
+         * 不重置控制器、不强占驱动、不申请权限；读不到时不能挡住插线。
+         */
+        fun readAuthorizedAddress(context: Context, log: (String) -> Unit = {}): String? {
+            try {
+                val manager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return null
+                val selected = UsbBluetoothHardware.preferred(candidates(manager.deviceList.values)) { it.profile }
+                    .singleOrNull() ?: return null
+                if (!manager.hasPermission(selected.device)) {
+                    log("蓝牙棒没有 USB 授权，有线不弹授权框，继续选用其它地址")
+                    return null
+                }
+                if (!ACTIVE.compareAndSet(null, ADDRESS_PROBE)) {
+                    log("USB 蓝牙正在使用，有线本次不探测蓝牙棒地址")
+                    return null
+                }
+                try {
+                    val connection = manager.openDevice(selected.device) ?: return null
+                    val hci = try {
+                        UsbBtHci.open(selected.device, connection, selected.profile, forceClaim = false)
+                    } catch (e: Exception) {
+                        runCatching { connection.close() }
+                        throw e
+                    }
+                    return hci.use { it.readAddress(WIRED_ADDRESS_TIMEOUT_MS) }.also {
+                        if (it == null) log("USB 蓝牙棒未及时返回有效地址，有线继续选用其它地址")
+                    }
+                } finally {
+                    ACTIVE.compareAndSet(ADDRESS_PROBE, null)
+                }
+            } catch (_: IOException) {
+                log("无法只读打开 USB 蓝牙棒，有线继续选用其它地址")
+            } catch (_: RuntimeException) {
+                log("无法访问 USB 蓝牙棒，有线继续选用其它地址")
+            }
+            return null
+        }
+
+        /** Read-only boot probe, waits in the caller for enumeration/default permission. Never requests permission. */
+        fun cm591Availability(context: Context): Cm591Availability = try {
+            val usb = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+            val devices = usb?.deviceList?.values?.filter { UsbBluetoothHardware.isCm591(it.vendorId, it.productId) }
+            when {
+                usb == null || devices == null -> Cm591Availability.USB_UNAVAILABLE
+                devices.isEmpty() -> Cm591Availability.MISSING
+                devices.size != 1 -> Cm591Availability.MULTIPLE
+                !usb.hasPermission(devices.single()) -> Cm591Availability.NO_PERMISSION
+                else -> Cm591Availability.READY
+            }
+        } catch (_: RuntimeException) {
+            Cm591Availability.USB_UNAVAILABLE
+        }
+
+        private fun decodeLinkKey(encoded: String?): ByteArray? = encoded?.let {
+            runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull()?.takeIf { bytes -> bytes.size == 16 }
+        }
 
         private fun UsbDevice.idText(): String = String.format(Locale.ROOT, "%04X:%04X", vendorId, productId)
     }

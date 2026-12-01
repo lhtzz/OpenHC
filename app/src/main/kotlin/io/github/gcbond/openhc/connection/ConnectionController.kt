@@ -49,6 +49,8 @@ import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.VideoPreferences
+import io.github.gcbond.openhc.platform.bluetooth.usb.UsbBluetoothSession
+import io.github.gcbond.openhc.trust.ConnectionTrust
 import io.github.gcbond.openhc.trust.FileTrustStore
 import io.github.gcbond.openhc.trust.TrustStoreCorruptException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -98,8 +100,8 @@ class ConnectionController(context: Context) {
     private val handler = Handler(worker.looper)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val usbManager = app.getSystemService(Context.USB_SERVICE) as? UsbManager
-    /** 信任库目录：不参与备份的应用私有目录。第一次取会建目录，所以留到调度线程上用到时再取。 */
-    private val trustDir by lazy { io.github.gcbond.openhc.compat.Compat.noBackupDir(app, TRUST_DIR) }
+    /** 此次被报告损坏的信任库；重置按钮只能移走报告中的那一个。只在调度线程访问。 */
+    private var corruptTrustDir: File? = null
 
     private val mutableState = MutableStateFlow(ConnectionUiState())
 
@@ -131,7 +133,10 @@ class ConnectionController(context: Context) {
     // ---------------------------------------------------------------- 以下只在调度线程上访问
 
     /** 用户要求连接（从开始到停止，含等拔线重插）。 */
-    private var connectionWanted = false
+    @Volatile private var connectionWanted = false
+    /** Includes the short preparation before the public phase changes (e.g. reading the USB Bluetooth address). */
+    internal val ownsConnectionSlot: Boolean get() = connectionWanted || state.value.active
+
     private var attempt: Attempt? = null
     private var attemptCounter = 0
     /** 只保留本进程最后一次成功输码配对的车机身份，不被失败的回连覆盖。 */
@@ -148,9 +153,13 @@ class ConnectionController(context: Context) {
     // ---------------------------------------------------------------- 对外操作（任意线程）
 
     /** 首页「开始」。 */
-    fun start() = post {
-        stoppedCable.disarm()
-        onStartRequest(StartTrigger.BUTTON)
+    fun start(onHandled: () -> Unit = {}) = post {
+        try {
+            stoppedCable.disarm()
+            onStartRequest(StartTrigger.BUTTON)
+        } finally {
+            onHandled()
+        }
     }
 
     /** 真插线或回到前台时询问。已有会话则只在接入事件到达时唤醒它扫描设备。 */
@@ -173,12 +182,16 @@ class ConnectionController(context: Context) {
     }
 
     /** 等拔线重插时，用户坚持马上再试（例如手机其实已经换过）。 */
-    fun retryNow() = post {
-        if (attempt != null) return@post
-        stoppedCable.disarm()
-        gate.disarm()
-        connectionWanted = true
-        beginAttempt()
+    fun retryNow(onHandled: () -> Unit = {}) = post {
+        try {
+            if (attempt != null) return@post
+            stoppedCable.disarm()
+            gate.disarm()
+            connectionWanted = true
+            beginAttempt()
+        } finally {
+            onHandled()
+        }
     }
 
     /** 首页「停止」：本次连接按顺序收尾，不再自动重连。 */
@@ -220,19 +233,24 @@ class ConnectionController(context: Context) {
     }
 
     /** 用户确认清除损坏的配对记录：把文件改名留存，然后重新开始。 */
-    fun resetTrustStoreAndStart() = post {
-        if (attempt != null) return@post
+    fun resetTrustStoreAndStart(onHandled: () -> Unit = {}) = post {
         try {
-            FileTrustStore.setAside(trustDir, System.currentTimeMillis())?.let {
-                Log.w(TAG, "损坏的配对记录已改名留存为 ${it.name}，之后手机要重新配对")
+            if (attempt != null || state.value.notice !is Notice.TrustStoreCorrupt) return@post
+            val dir = corruptTrustDir ?: return@post
+            try {
+                FileTrustStore.setAside(dir, System.currentTimeMillis())?.let {
+                    Log.w(TAG, "损坏的配对记录已改名留存为 ${it.name}，之后手机要重新配对")
+                }
+            } catch (e: IOException) {
+                block(Notice.TrustStoreUnavailable(e.message ?: e.javaClass.simpleName))
+                return@post
             }
-        } catch (e: IOException) {
-            block(Notice.TrustStoreUnavailable(e.message ?: e.javaClass.simpleName))
-            return@post
+            gate.disarm()
+            connectionWanted = true
+            beginAttempt()
+        } finally {
+            onHandled()
         }
-        gate.disarm()
-        connectionWanted = true
-        beginAttempt()
     }
 
     /**
@@ -320,6 +338,7 @@ class ConnectionController(context: Context) {
     private fun beginAttempt() {
         if (attempt != null) return
         val startedAtMs = SystemClock.elapsedRealtime()
+        corruptTrustDir = null
         val identity = when (val loaded = IdentityLoader.load(app)) {
             is IdentityLoader.Result.Loaded -> loaded.assets
             IdentityLoader.Result.Missing -> return block(Notice.IdentityMissing)
@@ -332,16 +351,24 @@ class ConnectionController(context: Context) {
             is VpnConsent.Status.NeedsUserConsent -> return block(Notice.VpnConsentRequired)
             is VpnConsent.Status.Unavailable -> return block(Notice.VpnUnavailable(consent.reason))
         }
+        val systemAddress = DeviceInfo.systemBluetoothAddress(app)
+        val currentChoice = settings.wiredBluetoothChoice(systemAddress)
+        val bluetooth = if (currentChoice.source in setOf(BluetoothSource.UNAVAILABLE, BluetoothSource.WIRED_LOCAL)) {
+            val usbAddress = UsbBluetoothSession.readAuthorizedAddress(app) { DiagnosticLog.log(TAG_SESSION, it) }
+            settings.wiredBluetoothChoice(systemAddress, createIfMissing = true, usbAddress = usbAddress)
+        } else currentChoice
+        if (bluetooth.source == BluetoothSource.UNAVAILABLE) {
+            DiagnosticLog.log(TAG_SESSION, "未能保存有线虚拟地址，本次沿用旧占位规则。")
+        }
+        // 同一个蓝牙棒的有线和无线使用同样的车机 ID 和长期身份，其它有线身份继续用原库。
+        val trustDir = ConnectionTrust.directory(app, usbBluetooth = bluetooth.source == BluetoothSource.USB_ADAPTER)
         val trustStore = try {
             FileTrustStore.open(trustDir)
         } catch (e: TrustStoreCorruptException) {
+            corruptTrustDir = trustDir
             return block(Notice.TrustStoreCorrupt(e.message ?: ""))
         } catch (e: IOException) {
             return block(Notice.TrustStoreUnavailable(e.message ?: e.javaClass.simpleName))
-        }
-        val bluetooth = settings.wiredBluetoothChoice(DeviceInfo.systemBluetoothAddress(app), createIfMissing = true)
-        if (bluetooth.source == BluetoothSource.UNAVAILABLE) {
-            DiagnosticLog.log(TAG_SESSION, "未能保存有线专用地址，本次沿用旧占位规则。")
         }
         val fullScreen = settings.fullScreen
         val display = try {
@@ -944,7 +971,6 @@ class ConnectionController(context: Context) {
 
         private const val WIRED_PREFIX_LENGTH = 24
         private const val VPN_SESSION_NAME = "OpenHC"
-        private const val TRUST_DIR = "trust"
 
         /** 执行器收尾后再等这么久才停有线链路，让 TEARDOWN 等最后几个包经 USB 发出去。 */
         private const val LINK_DRAIN_MS = 200L

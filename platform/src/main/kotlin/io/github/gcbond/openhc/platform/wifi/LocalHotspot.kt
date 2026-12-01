@@ -114,6 +114,7 @@ class LocalHotspotOwner private constructor(context: Context) {
 
     /** 旧接口（安卓 8.0 以下）开热点时我们自己给的那份配置；新接口一直是 null。 */
     private var legacyConfig: android.net.wifi.WifiConfiguration? = null
+    private var legacyOpenedFromDisabled = false
 
     /** 旧接口开好热点后读回来的配置（名字、口令、频段）；新接口一直是 null。 */
     private var legacyInfo: ReservationInfo? = null
@@ -148,9 +149,9 @@ class LocalHotspotOwner private constructor(context: Context) {
     val busy: Boolean get() = busyNow
 
     /** 准备开一次热点：[LocalHotspotHandle.start] 才开始申请。[log] 在工作线程上调用。 */
-    fun create(events: LocalHotspotEvents, log: (String) -> Unit = {}): LocalHotspotHandle {
+    fun create(events: LocalHotspotEvents, recoverMissingIpv4: Boolean = false, log: (String) -> Unit = {}): LocalHotspotHandle {
         val id = synchronized(idLock) { nextId++ }
-        return Run(id, events, log)
+        return Run(id, events, recoverMissingIpv4 && Build.VERSION.SDK_INT in 16..17, log)
     }
 
     /**
@@ -177,13 +178,23 @@ class LocalHotspotOwner private constructor(context: Context) {
 
     private enum class Stage { NEW, WAITING_SYSTEM, WAITING_ADDRESS, READY, ENDED }
 
-    private inner class Run(val id: Int, private val events: LocalHotspotEvents, val log: (String) -> Unit) : LocalHotspotHandle {
+    private inner class Run(
+        val id: Int,
+        private val events: LocalHotspotEvents,
+        val mayRecoverLegacyIpv4: Boolean,
+        val log: (String) -> Unit,
+    ) : LocalHotspotHandle {
         @Volatile
         private var stopped = false
+        val isStopped get() = stopped
 
         // 以下只在工作线程上访问。
         private var stage = Stage.NEW
         private var info: ReservationInfo? = null
+        /** 有值就表示已经用掉本会话的一次恢复；复用应用给系统的配置，不重报新密码。 */
+        var recoveryConfig: android.net.wifi.WifiConfiguration? = null
+            private set
+        private val addressWait = LocalHotspotRules.addressWaitMillis(Build.VERSION.SDK_INT)
         private var addressDeadline = 0L
         private var infoDeadline = 0L
         private var wlanFallbackAt = 0L
@@ -230,7 +241,7 @@ class LocalHotspotOwner private constructor(context: Context) {
                 read.security == HotspotSecurity.WPA3_ONLY -> log("热点只开了 WPA3：手机按 WPA2 口令可能连不上，连不上时先查这个")
             }
             stage = Stage.WAITING_ADDRESS
-            addressDeadline = now() + ADDRESS_WAIT_MS
+            addressDeadline = now() + addressWait
             infoDeadline = now() + INFO_WAIT_MS
             wlanFallbackAt = now() + WLAN_FALLBACK_DELAY_MS
             pollAddress()
@@ -241,7 +252,9 @@ class LocalHotspotOwner private constructor(context: Context) {
             // 车机自己的 WiFi 还开着（能一边连 WiFi 一边开热点）时，「只有一个 wlan 地址就用它」的兜底推迟一会儿再用，
             // 免得热点网卡的地址还没出现就选了车机 WiFi 的地址；开热点时 WiFi 会断开的车机不用等。
             val wlanFallback = !stationEnabled() || now() >= wlanFallbackAt
-            val picked = LocalHotspotRules.pickInterface(before, snapshot(), stationIpv4(), wlanFallback)
+            val addresses = snapshot()
+            val stationIp = stationIpv4()
+            val picked = LocalHotspotRules.pickInterface(before, addresses, stationIp, wlanFallback)
             // 挂上了热点信息回调、回报还没到：再等一会儿（最多 INFO_WAIT_MS），拿到实际频率和 BSSID 再交出去。
             val waitInfo = infoWatcher?.let { it.registered && it.frequencyMhz == 0 } == true && now() < infoDeadline
             if (picked != null && !waitInfo) return ready(picked.first, picked.second)
@@ -253,7 +266,32 @@ class LocalHotspotOwner private constructor(context: Context) {
                 handler.postDelayed(poll, ADDRESS_POLL_MS)
                 return
             }
-            fail("热点开好了，但 ${ADDRESS_WAIT_MS / 1000} 秒内没在网卡上找到它的地址")
+            if (Build.VERSION.SDK_INT in 16..17) {
+                val state = wifi?.let(LegacyHotspot::state) ?: -1
+                log("热点地址等待到期：系统 AP 状态=$state；有 IPv4 的接口（接口名=地址数）" +
+                    " 开启前 ${LocalHotspotRules.addressSnapshotSummary(before)}，" +
+                    "此刻 ${LocalHotspotRules.addressSnapshotSummary(addresses)}")
+                if (state == WIFI_AP_STATE_ENABLED && !LocalHotspotRules.hasPossibleHotspotIpv4(addresses, stationIp) &&
+                    recoverLegacyIpv4()
+                ) return
+            }
+            val prefix = if (recoveryConfig == null) "系统报告热点已开启" else "应用热点重开后系统已报告开启"
+            fail("$prefix，但 ${addressWait / 1000} 秒内没在网卡上找到热点 IPv4 地址")
+        }
+
+        private fun recoverLegacyIpv4(): Boolean {
+            if (stopped || recoveryConfig != null || !mayRecoverLegacyIpv4 || !legacyOpenedFromDisabled ||
+                machine.owner != id || machine.phase != HotspotRequestMachine.Phase.ACTIVE || machine.held
+            ) return false
+            val config = legacyConfig ?: return false
+            val ourSsid = LocalHotspotRules.networkName(config.SSID) ?: return false
+            if (LocalHotspotRules.networkName(info?.ssid) != ourSsid) return false
+            recoveryConfig = config
+            info = null
+            stage = Stage.WAITING_SYSTEM
+            log("已开启的应用热点没有 IPv4：保留蓝牙认证和热点配置，关闭本次热点后重开一次")
+            drive { machine.restartOwned(id, now()) }
+            return true
         }
 
         private fun ready(interfaceName: String, ip: String) {
@@ -289,7 +327,8 @@ class LocalHotspotOwner private constructor(context: Context) {
             if (read == null) return fail("读不到热点的配置")
             info = read
             stage = Stage.WAITING_ADDRESS
-            addressDeadline = now() + ADDRESS_WAIT_MS
+            if (Build.VERSION.SDK_INT in 16..17) log("系统热点已启用，等待热点 IPv4 地址（最多 ${addressWait / 1000} 秒）")
+            addressDeadline = now() + addressWait
             pollAddress()
         }
 
@@ -419,12 +458,21 @@ class LocalHotspotOwner private constructor(context: Context) {
      */
     private fun requestLegacy(manager: WifiManager, stationOn: Boolean) {
         if (!LegacyHotspot.available()) return rejected("这台车机的系统没有旧的热点接口，开不了热点")
+        val run = machine.owner?.let { runs[it] }
+        if (run?.isStopped == true || machine.owner == null && !machine.held) return rejected("热点申请已取消")
+        val recovery = run?.recoveryConfig
+        val apBefore = if (run?.mayRecoverLegacyIpv4 == true) LegacyHotspot.state(manager) else null
+        if (recovery != null && apBefore != WIFI_AP_STATE_DISABLED) {
+            return rejected("原应用热点没有确认关闭（系统 AP 状态=$apBefore），不重复开")
+        }
+        legacyOpenedFromDisabled = apBefore == WIFI_AP_STATE_DISABLED
+        val bootTime = if (Build.VERSION.SDK_INT in 16..17) "；开机后 ${now()}ms" else ""
         note(
             "向系统申请热点（安卓 ${Build.VERSION.RELEASE} 的旧接口，普通个人热点；" +
-                "车机 WiFi ${if (stationOn) "开着，当前连接 ${stationFrequency()} MHz" else "关着"}）",
+                "车机 WiFi ${if (stationOn) "开着，当前连接 ${stationFrequency()} MHz" else "关着"}$bootTime）",
         )
         val config = try {
-            LegacyHotspot.configuration()
+            recovery ?: LegacyHotspot.configuration()
         } catch (e: RuntimeException) {
             return rejected("拼不出热点配置：${e.javaClass.simpleName}")
         }
@@ -434,15 +482,15 @@ class LocalHotspotOwner private constructor(context: Context) {
         } catch (e: SecurityException) {
             return rejected(
                 if (LegacyHotspot.needsWriteSettings(Build.VERSION.SDK_INT)) {
-                    "系统不让开热点（${e.message}）：安卓 6～7 还要在系统设置里给本应用「修改系统设置」权限"
+                    "系统不让开热点（${e.javaClass.simpleName}）：安卓 6～7 还要在系统设置里给本应用「修改系统设置」权限"
                 } else {
-                    "系统不让开热点（${e.message}）"
+                    "系统不让开热点（${e.javaClass.simpleName}）"
                 },
             )
         } catch (e: UnsupportedOperationException) {
             return rejected("这台车机的系统没有旧的热点接口，开不了热点")
         } catch (e: RuntimeException) {
-            return rejected("开热点出错：${e.javaClass.simpleName}：${e.message}")
+            return rejected("开热点出错：${e.javaClass.simpleName}")
         }
         if (!accepted) return rejectedLegacyStart("系统没有收下开热点的请求")
         note("系统收下了申请，等热点开起来（旧接口没有回调，轮询状态）")
@@ -554,6 +602,8 @@ class LocalHotspotOwner private constructor(context: Context) {
         if (LegacyHotspot.isLegacy(Build.VERSION.SDK_INT)) {
             handler.removeCallbacks(legacyPollTask)
             legacyConfig = null
+            legacyInfo = null
+            legacyOpenedFromDisabled = false
             return releaseLegacy()
         }
         val held = reservation ?: return
@@ -691,8 +741,6 @@ class LocalHotspotOwner private constructor(context: Context) {
     private fun now() = SystemClock.elapsedRealtime()
 
     companion object {
-        /** 热点开好后等网卡上出现地址的上限。 */
-        const val ADDRESS_WAIT_MS = 3_000L
         const val ADDRESS_POLL_MS = 100L
 
         /** 挂上了热点信息回调时，系统开好热点后等它回报实际频率和 BSSID 的上限（到点按推测）。 */
@@ -716,6 +764,7 @@ class LocalHotspotOwner private constructor(context: Context) {
         private const val LEGACY_START_WAIT_MS = 10_000L
 
         /** 旧接口的 `getWifiApState()` 取值（WifiManager 里是 @hide 常量，这里写字面值）。 */
+        private const val WIFI_AP_STATE_DISABLED = 11
         private const val WIFI_AP_STATE_ENABLED = 13
         private const val WIFI_AP_STATE_FAILED = 14
 

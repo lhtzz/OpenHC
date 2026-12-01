@@ -15,11 +15,60 @@ import kotlin.test.assertTrue
 
 /** 本地热点的纯逻辑：申请的间隔与状态机、认热点网卡、频率推测、BSSID 与加密方式。测试数据都是合成值。 */
 class LocalHotspotRulesTest {
+    @Test
+    fun onlyOldCarBranchGetsMoreTimeForIpv4AndSummaryKeepsAddressesPrivate() {
+        assertEquals(3_000L, LocalHotspotRules.addressWaitMillis(15))
+        assertEquals(7_000L, LocalHotspotRules.addressWaitMillis(16))
+        assertEquals(7_000L, LocalHotspotRules.addressWaitMillis(17))
+        assertEquals(3_000L, LocalHotspotRules.addressWaitMillis(18))
+        assertEquals(3_000L, LocalHotspotRules.addressWaitMillis(26))
+        assertEquals("无", LocalHotspotRules.addressSnapshotSummary(emptyMap()))
+        assertEquals("ap0=1，wlan0=2", LocalHotspotRules.addressSnapshotSummary(mapOf(
+            "wlan0" to setOf("192.0.2.10", "192.0.2.11"), "ap0" to setOf("192.0.2.1"),
+        )))
+    }
 
     private val gap = HotspotRequestMachine.MIN_GAP_MILLIS
     private val answer = HotspotRequestMachine.ANSWER_TIMEOUT_MILLIS
 
     // ---------------------------------------------------------------- 申请的状态机
+
+    @Test
+    fun ownedLegacyApRestartReleasesFirstHonorsTheGapAndCanBeCancelled() {
+        val m = HotspotRequestMachine()
+        m.start(1, 1000)
+        m.onStarted(2000)
+        assertTrue(m.restartOwned(2, 9000).isEmpty())
+        val restart = m.restartOwned(1, 9000)
+        assertEquals(HotspotEffect.Release, restart.first())
+        assertEquals(HotspotRequestMachine.Phase.GAP, m.phase)
+        assertEquals(1, m.owner)
+        assertEquals(9000L + gap, m.nextWakeAt)
+        assertTrue(m.onTick(9000L + gap - 1).isEmpty())
+        assertEquals(HotspotEffect.Request, m.onTick(9000L + gap).first())
+        assertEquals(listOf(HotspotEffect.Started(1)), m.onStarted(15_000))
+
+        m.restartOwned(1, 22_000)
+        m.stop(1, 22_050)
+        assertTrue(m.onTick(22_000 + gap).isEmpty())
+        assertEquals(HotspotRequestMachine.Phase.IDLE, m.phase)
+        assertNull(m.owner)
+    }
+
+    @Test
+    fun heldApIsNotRestartedAndPppIpv4DoesNotCountAsHotspotReadiness() {
+        val m = HotspotRequestMachine()
+        m.hold(1000)
+        m.onStarted(2000)
+        m.start(1, 2100)
+        assertTrue(m.restartOwned(1, 9000).isEmpty())
+        assertEquals(HotspotRequestMachine.Phase.ACTIVE, m.phase)
+        val ppp = mapOf("ppp0" to setOf("10.1.1.8"), "eth0" to setOf("192.168.50.7"))
+        assertFalse(LocalHotspotRules.hasPossibleHotspotIpv4(ppp, null))
+        val withWifi = ppp + ("wlan0" to setOf("192.168.43.1"))
+        assertTrue(LocalHotspotRules.hasPossibleHotspotIpv4(withWifi, null))
+        assertFalse(LocalHotspotRules.hasPossibleHotspotIpv4(withWifi, "192.168.43.1"))
+    }
 
     @Test
     fun firstRequestGoesOutAtOnceAndTheHotspotBelongsToItsOwner() {

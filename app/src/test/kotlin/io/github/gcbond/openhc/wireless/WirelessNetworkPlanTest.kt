@@ -38,6 +38,18 @@ class WirelessNetworkPlanTest {
     }
 
     @Test
+    fun legacyUsbAllowsOneHotspotRecoveryOnlyForTheAppOwnedHotspot() {
+        val appAp = WirelessNetworkPlan.timeouts(legacyUsbBluetooth = true)
+        assertEquals(28_000L, appAp.networkStartMillis)
+        assertEquals(20_000L, appAp.wifiNegotiationMillis)
+        assertEquals(8000L, appAp.peerWifiAddressMillis)
+        assertEquals(2500L, appAp.peerWifiAddressRetryMillis)
+        val carAp = WirelessNetworkPlan.timeouts(legacyUsbBluetooth = true, carHotspot = true)
+        assertEquals(15_000L, carAp.networkStartMillis)
+        assertEquals(appAp.peerWifiAddressRetryMillis, carAp.peerWifiAddressRetryMillis)
+    }
+
+    @Test
     fun hotspotStartAllowanceLeavesRoomForTheSlowLegacyPath() {
         // 旧接口没有回调，要轮询状态，等它起来比新接口慢；时限要和会话里给的一致。
         assertEquals(15_000L, WirelessNetworkPlan.timeouts().networkStartMillis)

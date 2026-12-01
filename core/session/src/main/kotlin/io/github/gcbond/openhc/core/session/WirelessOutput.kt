@@ -126,6 +126,11 @@ sealed class WirelessEvent : WirelessOutput {
         override fun toString() = "PairingReady(内容不显示)"
     }
 
+    /** 免码回连的经典蓝牙控制监听就绪，可以开始主动公布本机。 */
+    object TrustedReconnectReady : WirelessEvent() {
+        override fun toString() = "TrustedReconnectReady"
+    }
+
     /** 手机经蓝牙连上了车机（扫码或回连）。[address] 是手机的蓝牙地址。 */
     class PhoneBluetoothConnected(val address: String) : WirelessEvent() {
         override fun toString() = "PhoneBluetoothConnected(地址不显示)"
@@ -146,10 +151,19 @@ sealed class WirelessEvent : WirelessOutput {
         override fun toString() = "WifiNetworkReady($frequencyMhz MHz)"
     }
 
-    /**
-     * 连接串已发给手机，等手机连上热点、连车机的 TCP 端口 [port]。[phoneMac] 是手机报的 WiFi MAC（小写），只用于日志；
-     * 会话以手机连上这个端口为准。
-     */
+    /** 无密钥、地址或内容的 WiFi 交接节点，用于区分协商、等地址和手机入网。 */
+    class HandoffProgress(val point: Point) : WirelessEvent() {
+        enum class Point(val label: String) {
+            NEGOTIATION_REQUEST("收到手机的 WiFi 协商请求"),
+            NEGOTIATION_REPLY("已提交 WiFi 协商应答，等手机确认"),
+            PEER_ADDRESS_REQUEST("热点控制端口已就绪，通过蓝牙向手机请求 WiFi 地址"),
+            PEER_ADDRESS_RETRY("手机未回复 WiFi 地址，重发一次蓝牙查询"),
+        }
+
+        override fun toString() = "WiFi 交接：${point.label}"
+    }
+
+    /** 连接串已提交蓝牙发送，等手机连车机的 TCP 端口 [port]；[phoneMac] 只用于日志。 */
     class ConnectionInfoSent(
         val port: Int,
         val phoneMac: String,
@@ -179,6 +193,7 @@ enum class WirelessStep(val label: String) {
     AUTH("认证"),
     NEGOTIATION("数据通道协商"),
     WIFI_NETWORK("WiFi 组网"),
+    PEER_WIFI_ADDRESS("取得手机 WiFi 地址"),
     PHONE_JOIN("手机加入 WiFi"),
 }
 
@@ -198,8 +213,14 @@ sealed class WirelessEndReason {
         override fun toString() = "认证失败（$failure）"
     }
 
+    /** 可短暂重试的传输故障；明确的认证失败、协议拒绝等没有重试标记。 */
+    enum class RetryHint {
+        CONTROL_CLOSED_BEFORE_WIFI, BLUETOOTH_HANDSHAKE_TIMEOUT, PHONE_JOIN_TIMEOUT, TRUSTED_AUTH_JSON_BOUNDARY,
+        WIFI_NEGOTIATION_TIMEOUT, PEER_WIFI_ADDRESS_TIMEOUT,
+    }
+
     /** 建立 WiFi 数据通道之前的某一步失败（超时、手机拒绝、对端关闭、平台出错、数据不合法等）。 */
-    class Failed(val step: WirelessStep, val detail: String) : WirelessEndReason() {
+    class Failed(val step: WirelessStep, val detail: String, val retryHint: RetryHint? = null) : WirelessEndReason() {
         override fun toString() = "${step.label}失败（$detail）"
     }
 

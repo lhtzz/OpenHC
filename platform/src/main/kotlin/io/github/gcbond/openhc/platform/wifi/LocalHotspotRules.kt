@@ -148,6 +148,12 @@ class HotspotRequestMachine(
         }
     }
 
+    /** 旧系统 AP 已启动但没有 IPv4：只给同一个主人重开，沿用关闭到再次申请的最短间隔。 */
+    internal fun restartOwned(id: Int, now: Long): List<HotspotEffect> {
+        if (owner != id || phase != Phase.ACTIVE || held) return emptyList()
+        return release(now) + begin(id, now)
+    }
+
     /** 连接 [id] 不要热点了（会话结束）。不是现在的主人就什么都不做；正留着热点时不关。 */
     fun stop(id: Int, now: Long): List<HotspotEffect> {
         if (owner != id) return emptyList()
@@ -339,6 +345,19 @@ enum class HotspotSecurity(val label: String) {
 
 /** 本地热点的纯逻辑。 */
 object LocalHotspotRules {
+    /** 热点状态已是 ENABLED 后，旧车机的 IPv4 配置仍可能没完成；外层仍受整次建网时限约束。 */
+    internal fun addressWaitMillis(sdk: Int): Long = if (sdk in 16..17) 7_000L else 3_000L
+
+    /** 仅当快照里确实没有可能的热点 IPv4，才允许旧系统重开；候选不明确不靠重开解决。 */
+    internal fun hasPossibleHotspotIpv4(snapshot: Map<String, Set<String>>, stationIp: String?): Boolean =
+        snapshot.any { (name, addresses) -> rankOf(name) != null && addresses.any { it != stationIp && usableIpv4(it) } }
+
+    /** 只写网卡名和数目，不输出 IP 列表、SSID 或口令。 */
+    internal fun addressSnapshotSummary(snapshot: Map<String, Set<String>>): String =
+        snapshot.entries.sortedBy { it.key }.take(8).joinToString("，") { (name, addresses) ->
+            "${name.take(20)}=${addresses.size}"
+        }.ifEmpty { "无" }
+
     /** 推测用的 2.4 GHz 频率：第 6 信道。 */
     const val DEFAULT_2G_MHZ = 2437
 

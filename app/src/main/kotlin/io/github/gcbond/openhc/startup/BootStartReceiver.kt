@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import io.github.gcbond.openhc.MainActivity
 import io.github.gcbond.openhc.OpenHcApp
+import io.github.gcbond.openhc.settings.DiagnosticLog
 
 /**
  * 开机广播接收器（清单里默认停用，设置「开机自动打开 OpenHC」打开时才启用）。冷启动和熄火后再点火都走这里。
@@ -24,9 +25,19 @@ class BootStartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!BootStartPolicy.isBootBroadcast(intent.action)) return
         val app = context.applicationContext
-        if (app is OpenHcApp && BootStart.isSilent(app)) {
+        val silent = BootStart.isSilent(app)
+        val discovery = BootStart.usbDiscoveryWanted(app)
+        DiagnosticLog.log(
+            BootStart.TAG,
+            "收到系统开机广播（开机打开=${BootStart.isEnabled(app)}，静默=$silent，CM591 发现配置=$discovery，" +
+                "开机后 ${SystemClock.elapsedRealtime() / 1000} 秒）",
+        )
+        if (app is OpenHcApp && silent) {
             SilentBootWatch(app, goAsync()).start()
         } else {
+            if (app is OpenHcApp && discovery) {
+                app.wireless.onUsbDiscoveryTrigger(UsbBootDiscoveryPolicy.Trigger.BOOT_BROADCAST)
+            }
             BootLaunchWatch(app, goAsync()).start()
         }
     }

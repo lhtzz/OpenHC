@@ -22,7 +22,18 @@ object IdentityLoader {
         class Invalid(val reason: String) : Result
     }
 
-    fun load(context: Context): Result = IdentityResolution.resolve(readBundled(context))
+    // 连接参数来自 APK，只读；应用重装或覆盖安装会重启进程。冷启动读过一次后，有线/无线准备不再重复开 assets、解析 JSON。
+    @Volatile private var cached: Pair<Context, Result.Loaded>? = null
+
+    fun load(context: Context): Result {
+        val app = context.applicationContext ?: context
+        cached?.takeIf { it.first === app }?.let { return it.second }
+        return synchronized(this) {
+            cached?.takeIf { it.first === app }?.second ?: IdentityResolution.resolve(readBundled(app)).also {
+                if (it is Result.Loaded) cached = app to it
+            }
+        }
+    }
 
     private fun readBundled(context: Context): StoredText = try {
         context.assets.open(IdentityAssets.ASSET_FILE_NAME).use { StoredText.Present(IdentityJson.decodeUtf8(IdentityJson.readLimited(it))) }

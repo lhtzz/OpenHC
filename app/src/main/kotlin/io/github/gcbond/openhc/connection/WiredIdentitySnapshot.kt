@@ -16,7 +16,8 @@ internal class WiredIdentitySnapshot(
             BluetoothSource.SYSTEM_PROPERTY -> "系统读取"
             BluetoothSource.MANUAL -> "手动设置"
             BluetoothSource.USB_ADAPTER -> "USB 蓝牙棒"
-            BluetoothSource.WIRED_LOCAL -> "应用内保存的有线专用地址"
+            BluetoothSource.WIRED_OVERRIDE -> "手动设置的仅有线地址"
+            BluetoothSource.WIRED_LOCAL -> "应用内保存的有线虚拟地址"
             BluetoothSource.UNAVAILABLE -> "未取得（固定退化值）"
         }
         val prefix = "蓝牙地址来源=$source；有已保存的车机公钥=$hasStoredCarKey"

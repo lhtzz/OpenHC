@@ -3,6 +3,7 @@
     <!-- 无线自动回连（配对过的手机靠近时自己连上，不用再扫码） -->
     <string name="wireless_phase_auto">等已配对的手机回连</string>
     <string name="wireless_hint_auto">配对过的手机靠近车机（手机开着蓝牙）会自己连上来，有时要在手机上点一下提醒。新手机请扫下面的二维码。</string>
+    <string name="wireless_hint_usb_boot_discovery">正在试用 CM591 等待已配对的手机，请保持手机蓝牙和 Wi-Fi 开启。如果手机没发现车机，可点「停止」后重新开始扫码。</string>
     <string name="wireless_auto_notification_text">正在等已配对的手机回连</string>
 
     <!-- 这次连接里的 BLE 广播 -->
@@ -34,19 +35,8 @@
     <string name="wireless_auto_hold_ui_not_shown">手机蓝牙连上了，但没能自动打开 OpenHC（多半缺悬浮窗权限，或被车机系统拦了），这次没有连。</string>
 
     <!-- 设置页 -->
-    <string name="settings_wireless_wired_only">只用数据线连接（默认关）</string>
-    <string name="settings_wireless_wired_only_hint">关掉无线投屏，只能插线用：车机不自动连接手机、不开热点，不影响车机连 WiFi 上网。已经连上的无线投屏照常用到断开为止。</string>
-    <string name="settings_wireless_wired_only_note">「只用数据线连接」开着时，「自动连接手机」不起作用。</string>
-    <string name="settings_wireless_connect_on_bt">自动连接手机（默认开）</string>
-    <string name="settings_wireless_connect_on_bt_hint">手机蓝牙连上车机（上车时手机会自动连车机蓝牙），或者打开 OpenHC 时，车机自动去连用无线连成功过的手机，不用扫码。手机热点关着时手机上不用点；开着时手机会问一次要不要关热点。要有悬浮窗权限，比亚迪车机还要在「选择禁止后台启动项」里放行 OpenHC（见下面）。新手机先点「开始无线连接」扫码连一次。</string>
-    <string name="settings_wireless_debug">无线调试（BLE 广播，下次开始等待时生效）</string>
-    <string name="settings_wireless_republish">每隔多久换序列号重新发布</string>
-    <string name="settings_wireless_republish_off">不重发</string>
-    <string name="settings_wireless_republish_seconds">%1$d 秒</string>
-    <string name="settings_wireless_republish_minutes">%1$d 分钟</string>
-    <string name="settings_wireless_republish_hint">手机把序列号变了的广播当成一次新的发现：第一次没连上时，换了序列号它会再处理一次；代价是旁边没配对过的手机每次都会再弹一次「发现车机」。默认 120 秒。</string>
-    <string name="settings_wireless_random">广播里声明「车机用随机地址广播」（默认关）</string>
-    <string name="settings_wireless_random_hint">只在确认车机广播的发送地址不是车机蓝牙地址时试（用别的手机装 BLE 扫描工具对比）；手机看到这个声明以后怎么找车机，没有验证过。</string>
-    <string name="settings_wireless_gatt">同时挂 GATT 服务（默认开）</string>
-    <string name="settings_wireless_gatt_hint">实测的手机回连时不连它；另一类手机系统可能会连上来取车机地址。日志 OpenHC-Wireless 会记下有没有手机来连、写了多少字节。</string>
+    <string name="settings_wireless_wired_only">仅有线连接</string>
+    <string name="settings_wireless_wired_only_hint">不再发起无线连接；已连接的无线投屏可继续到断开。</string>
+    <string name="settings_wireless_connect_on_bt">系统蓝牙自动回连</string>
+    <string name="settings_wireless_connect_on_bt_hint">系统蓝牙连接或打开应用时，尝试回连已成功投屏的手机。新手机先扫码一次。</string>
 </resources>

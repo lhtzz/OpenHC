@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.Phase
+import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.CrashDiagnosticLog
 import io.github.gcbond.openhc.settings.DiagnosticLog
 import io.github.gcbond.openhc.startup.BootStart
@@ -28,7 +29,7 @@ class OpenHcApp : Application() {
     private val wirelessLazy = lazy {
         WirelessController(
             this,
-            wiredActive = { connection.state.value.active },
+            wiredActive = { connection.ownsConnectionSlot },
             // 有线在准备或等插线、车机上又没插着手机：只是在等插线，认识的手机蓝牙连上时让给无线。
             wiredWaitingForPhone = {
                 connection.state.value.phase in WIRED_WAITING_PHASES && !BootStart.phonePlugged(this)
@@ -57,7 +58,7 @@ class OpenHcApp : Application() {
     override fun onCreate() {
         super.onCreate()
         // 诊断日志要尽早初始化：后面各层的连接日志都往这个文件里写。
-        DiagnosticLog.init(this)
+        DiagnosticLog.init(this, AppSettings(this).diagnosticLoggingEnabled)
         CrashDiagnosticLog.install(this, BuildConfig.VERSION_NAME)
         registerActivityLifecycleCallbacks(uiVisibility)
         // 有线开始时无线让出等回连，有线结束后无线再回到等待。

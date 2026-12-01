@@ -8,6 +8,22 @@ import kotlin.test.assertTrue
 
 class CrashDiagnosticLogTest {
     @Test
+    fun disablingReportsStillDelegatesToThePlatformAndEnablingAppliesWithoutReinstallingTheHandler() {
+        var enabled = false
+        var reports = 0
+        var delegated = 0
+        val previous = Thread.UncaughtExceptionHandler { _, _ -> delegated++ }
+        val handler = RecordingCrashHandler(previous, { enabled }) { _, _ -> reports++ }
+        handler.uncaughtException(Thread.currentThread(), IllegalStateException())
+        assertEquals(0, reports)
+        assertEquals(1, delegated)
+        enabled = true
+        handler.uncaughtException(Thread.currentThread(), IllegalStateException())
+        assertEquals(1, reports)
+        assertEquals(2, delegated)
+    }
+
+    @Test
     fun stackHasTypesAndFramesWithoutExceptionMessages() {
         val cause = NoSuchMethodError("private-message-654321").apply {
             stackTrace = Array(18) { StackTraceElement("example.LegacySocket", "close$it", "LegacySocket.kt", it + 1) }

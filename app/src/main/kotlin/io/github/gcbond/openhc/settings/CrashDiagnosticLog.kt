@@ -20,7 +20,7 @@ internal object CrashDiagnosticLog {
         if (previous is RecordingCrashHandler) return
         try {
             val target = crashFile(context) ?: return
-            Thread.setDefaultUncaughtExceptionHandler(RecordingCrashHandler(previous) { thread, error ->
+            Thread.setDefaultUncaughtExceptionHandler(RecordingCrashHandler(previous, { DiagnosticLog.recordingEnabled }) { thread, error ->
                 // 不进入普通连接日志的锁。同步写一个小文件后，照常交给系统处理崩溃。
                 val now = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
                 val report = "$now OpenHC-Crash：$version / API ${Build.VERSION.SDK_INT} / ${thread.name.take(80)}\n" +
@@ -36,6 +36,13 @@ internal object CrashDiagnosticLog {
     }
 
     private fun crashFile(context: Context): File? = context.filesDir?.let { File(it, FILE_NAME) }
+
+    /** 只删除最近一次崩溃报告，崩溃处理器仍然可以记录之后的异常。 */
+    fun clear(context: Context): Boolean = try {
+        crashFile(context)?.let(::clearDiagnosticFile) == true
+    } catch (_: RuntimeException) {
+        false
+    }
 
     fun read(context: Context): String? = try {
         val target = crashFile(context)
@@ -63,13 +70,14 @@ internal fun diagnosticStack(error: Throwable): String = buildString {
 
 internal class RecordingCrashHandler(
     private val previous: Thread.UncaughtExceptionHandler,
+    private val enabled: () -> Boolean = { true },
     private val record: (Thread, Throwable) -> Unit,
 ) : Thread.UncaughtExceptionHandler {
     private val started = AtomicBoolean(false)
 
     override fun uncaughtException(thread: Thread, error: Throwable) {
         try {
-            if (started.compareAndSet(false, true)) record(thread, error)
+            if (enabled() && started.compareAndSet(false, true)) record(thread, error)
         } catch (_: Throwable) {
             // 连诊断本身也可能在低内存或存储不可写时失败；不能挡住系统原有的处理。
         } finally {

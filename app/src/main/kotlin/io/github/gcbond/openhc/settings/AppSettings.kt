@@ -35,20 +35,29 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
     private val wiredLocalAddress: String?
         get() = prefs.getString(KEY_WIRED_LOCAL_BT, null)
 
-    /** 同时读两个地址键，避免与「设为仅有线」交错。仅在真正开始连接时才可生成。 */
-    internal fun wiredBluetoothChoice(systemAddress: String?, createIfMissing: Boolean = false): BluetoothChoice =
-        synchronized(wiredAddressLock) {
-            BluetoothAddressPolicy.chooseForWired(systemAddress, manualBluetoothAddress, wiredLocalAddress) {
-                if (createIfMissing) saveNewWiredLocalAddress() else null
-            }
+    private val wiredLocalIsExplicit: Boolean
+        get() = prefs.getBoolean(KEY_WIRED_LOCAL_EXPLICIT, BluetoothAddressPolicy.legacyWiredAddressWasExplicit(wiredLocalAddress))
+
+    internal fun hasSavedWiredAddress(): Boolean = BluetoothAddressPolicy.normalize(wiredLocalAddress) != null
+
+    /** 同时读地址键，避免和「设为仅有线」交错。USB I/O 由调用方在锁外做；设置页不生成地址。 */
+    internal fun wiredBluetoothChoice(
+        systemAddress: String?,
+        createIfMissing: Boolean = false,
+        usbAddress: String? = null,
+    ): BluetoothChoice = synchronized(wiredAddressLock) {
+        BluetoothAddressPolicy.chooseForWired(systemAddress, manualBluetoothAddress, wiredLocalAddress, wiredLocalIsExplicit, usbAddress) {
+            if (createIfMissing) saveNewWiredLocalAddress() else null
         }
+    }
 
     private fun saveNewWiredLocalAddress(): String? {
         val previous = wiredLocalAddress
+        val previousExplicit = savedExplicitFlag()
         val created = BluetoothAddressPolicy.newWiredLocalAddress()
-        if (prefs.edit().putString(KEY_WIRED_LOCAL_BT, created).commit()) return created
+        if (prefs.edit().putString(KEY_WIRED_LOCAL_BT, created).putBoolean(KEY_WIRED_LOCAL_EXPLICIT, false).commit()) return created
         // SharedPreferences 写盘失败时，内存映射可能已经更新。恢复旧值，不能认未落盘的地址。
-        prefs.edit { restoreAddress(KEY_WIRED_LOCAL_BT, previous) }
+        prefs.edit { restoreWiredAddress(previous, previousExplicit) }
         return null
     }
 
@@ -57,9 +66,12 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         val raw = manualBluetoothAddress
         val address = BluetoothAddressPolicy.normalize(raw) ?: return@synchronized false
         val previous = wiredLocalAddress
-        if (prefs.edit().putString(KEY_WIRED_LOCAL_BT, address).remove(KEY_MANUAL_BT).commit()) return@synchronized true
+        val previousExplicit = savedExplicitFlag()
+        if (prefs.edit().putString(KEY_WIRED_LOCAL_BT, address).putBoolean(KEY_WIRED_LOCAL_EXPLICIT, true)
+                .remove(KEY_MANUAL_BT).commit()
+        ) return@synchronized true
         prefs.edit {
-            restoreAddress(KEY_WIRED_LOCAL_BT, previous)
+            restoreWiredAddress(previous, previousExplicit)
             restoreAddress(KEY_MANUAL_BT, raw)
         }
         false
@@ -68,9 +80,17 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
     /** 只恢复有线地址的选取，不删除任何配对记录。 */
     internal fun clearWiredLocalAddress(): Boolean = synchronized(wiredAddressLock) {
         val previous = wiredLocalAddress ?: return@synchronized true
-        if (prefs.edit().remove(KEY_WIRED_LOCAL_BT).commit()) return@synchronized true
-        prefs.edit { restoreAddress(KEY_WIRED_LOCAL_BT, previous) }
+        val previousExplicit = savedExplicitFlag()
+        if (prefs.edit().remove(KEY_WIRED_LOCAL_BT).remove(KEY_WIRED_LOCAL_EXPLICIT).commit()) return@synchronized true
+        prefs.edit { restoreWiredAddress(previous, previousExplicit) }
         false
+    }
+
+    private fun savedExplicitFlag(): Boolean? = if (prefs.contains(KEY_WIRED_LOCAL_EXPLICIT)) wiredLocalIsExplicit else null
+
+    private fun SharedPreferences.Editor.restoreWiredAddress(address: String?, explicit: Boolean?) {
+        restoreAddress(KEY_WIRED_LOCAL_BT, address)
+        if (explicit == null) remove(KEY_WIRED_LOCAL_EXPLICIT) else putBoolean(KEY_WIRED_LOCAL_EXPLICIT, explicit)
     }
 
     private fun SharedPreferences.Editor.restoreAddress(key: String, value: String?) {
@@ -84,6 +104,11 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
     var usbAttachAccepted: Boolean
         get() = prefs.getBoolean(KEY_USB_ATTACH_ACCEPTED, false)
         set(value) = prefs.edit { putBoolean(KEY_USB_ATTACH_ACCEPTED, value) }
+
+    /** 诊断文件的记录开关。保留旧日志；关闭后不写入新的连接和崩溃记录。 */
+    internal var diagnosticLoggingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DIAGNOSTIC_LOG, true)
+        set(value) = prefs.edit { putBoolean(KEY_DIAGNOSTIC_LOG, value) }
 
     /** 未选择过时默认用 lwIP，保留用户保存的选择。下次有线会话生效。 */
     var wiredLwipEnabled: Boolean
@@ -114,6 +139,8 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         const val KEY_UI_SCALE = "ui_scale_percent"
         const val KEY_MANUAL_BT = "manual_bluetooth_address"
         const val KEY_WIRED_LOCAL_BT = "wired_local_address"
+        private const val KEY_WIRED_LOCAL_EXPLICIT = "wired_local_address_explicit"
+        private const val KEY_DIAGNOSTIC_LOG = "diagnostic_logging"
         private val wiredAddressLock = Any()
         const val KEY_USB_ATTACH_ACCEPTED = "usb_attach_accepted"
         const val KEY_WIRED_LWIP = "wired_lwip_enabled"

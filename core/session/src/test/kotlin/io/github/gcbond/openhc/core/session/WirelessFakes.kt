@@ -47,6 +47,7 @@ internal object WirelessSynthetic {
     fun config(
         timeouts: WirelessTimeouts = WirelessTimeouts(),
         supportsUsb: Boolean = true,
+        trustedReconnectOnly: Boolean = false,
     ) = WirelessReceiverConfig(
         identity = Synthetic.IDENTITY,
         bluetoothAddress = Synthetic.BLUETOOTH,
@@ -57,6 +58,7 @@ internal object WirelessSynthetic {
         wallClock = { 1_767_312_000_000L },
         pin = PIN,
         timeouts = timeouts,
+        trustedReconnectOnly = trustedReconnectOnly,
     )
 }
 

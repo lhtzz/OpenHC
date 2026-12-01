@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.core.session
 
+import io.github.gcbond.openhc.core.auth.AuthJsonBoundaryException
 import io.github.gcbond.openhc.core.auth.AuthMode
 import io.github.gcbond.openhc.core.auth.HiCarAuthAction
 import io.github.gcbond.openhc.core.auth.PinCodes
@@ -96,6 +97,7 @@ class WirelessReceiverSession internal constructor(
 
     private var nearby: BluetoothNearbyLayer? = null
     private var auth: AuthLayer? = null
+    private var authMode: AuthMode? = null
     private var wired: ReceiverSession? = null
 
     private var started = false
@@ -151,6 +153,9 @@ class WirelessReceiverSession internal constructor(
     private var authAcceptDeadline: Long? = null
     private var authDeadline: Long? = null
     private var networkDeadline: Long? = null
+    private var negotiationDeadline: Long? = null
+    private var peerAddressDeadline: Long? = null
+    private var peerAddressRetryAt: Long? = null
     private var joinDeadline: Long? = null
 
     /** 是否已经输出过 [WirelessEvent.Ended]。 */
@@ -162,7 +167,8 @@ class WirelessReceiverSession internal constructor(
             if (ended) return null
             val handshake = nearby?.takeIf { control?.state == State.OPEN }?.nextTickAtMillis
             return listOfNotNull(
-                handshake, reconnectDeadline, authAcceptDeadline, authDeadline, networkDeadline, joinDeadline, wired?.nextTickAtMillis,
+                handshake, reconnectDeadline, authAcceptDeadline, authDeadline, networkDeadline, negotiationDeadline,
+                peerAddressDeadline, peerAddressRetryAt, joinDeadline, wired?.nextTickAtMillis,
             ).minOrNull()
         }
 
@@ -235,7 +241,11 @@ class WirelessReceiverSession internal constructor(
         ep.state = State.OPEN
         ep.port = port
         when (ep) {
-            controlListener -> out.add(WirelessEvent.PairingReady(config.qrCode(pinCode), pinCode))
+            controlListener -> if (config.trustedReconnectOnly) {
+                out.add(WirelessEvent.TrustedReconnectReady)
+            } else {
+                out.add(WirelessEvent.PairingReady(config.qrCode(pinCode), pinCode))
+            }
             authListener -> onAuthListening(port, nowMillis, out)
         }
     }
@@ -351,7 +361,13 @@ class WirelessReceiverSession internal constructor(
                         WirelessEndReason.ReconnectFailed(if (awaitingPhone) "手机上没确认（关了连接）" else "手机关了蓝牙控制通道"),
                         nowMillis, out,
                     )
-                    else -> finish(WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "WiFi 数据通道接上之前手机关闭了蓝牙控制通道"), nowMillis, out)
+                    else -> finish(
+                        WirelessEndReason.Failed(
+                            WirelessStep.BLUETOOTH, "WiFi 数据通道接上之前手机关闭了蓝牙控制通道",
+                            WirelessEndReason.RetryHint.CONTROL_CLOSED_BEFORE_WIFI,
+                        ),
+                        nowMillis, out,
+                    )
                 }
             }
             authConn -> {
@@ -418,6 +434,7 @@ class WirelessReceiverSession internal constructor(
                 return@session
             }
             networkInfo = network
+            negotiationDeadline = config.timeouts.wifiNegotiationMillis?.let { nowMillis + it }
             out.add(WirelessEvent.WifiNetworkReady(network.frequencyMhz))
             pendingDataChannel?.let {
                 pendingDataChannel = null
@@ -445,8 +462,31 @@ class WirelessReceiverSession internal constructor(
         }
         if (due(authDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.AUTH, "认证超时"), nowMillis, out)
         if (due(networkDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.WIFI_NETWORK, "建网超时"), nowMillis, out)
+        if (due(negotiationDeadline, nowMillis)) {
+            val detail = if (negotiatedFrequency == 0) "热点已就绪，但手机没发 WiFi 协商请求" else "已回复 WiFi 协商，但没收到手机确认"
+            finish(WirelessEndReason.Failed(WirelessStep.NEGOTIATION, detail, WirelessEndReason.RetryHint.WIFI_NEGOTIATION_TIMEOUT), nowMillis, out)
+        }
+        if (due(peerAddressDeadline, nowMillis)) {
+            finish(
+                WirelessEndReason.Failed(
+                    WirelessStep.PEER_WIFI_ADDRESS, "手机未回复 WiFi 地址，尚未提交热点连接参数",
+                    WirelessEndReason.RetryHint.PEER_WIFI_ADDRESS_TIMEOUT,
+                ),
+                nowMillis, out,
+            )
+        }
+        if (due(peerAddressRetryAt, nowMillis)) {
+            peerAddressRetryAt = null
+            if (control?.state == State.OPEN && !phoneOnWifi && !connectionInfoSent) requestPeerAddress(nowMillis, out, retry = true)
+        }
         if (due(joinDeadline, nowMillis)) {
-            finish(WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "手机没在时限内连上车机 WiFi 上的端口"), nowMillis, out)
+            finish(
+                WirelessEndReason.Failed(
+                    WirelessStep.PHONE_JOIN, "手机没在时限内连上车机 WiFi 上的端口",
+                    WirelessEndReason.RetryHint.PHONE_JOIN_TIMEOUT,
+                ),
+                nowMillis, out,
+            )
         }
         if (!ended) routeWired(nowMillis, out) { it.onTick(nowMillis) }
     }
@@ -480,7 +520,10 @@ class WirelessReceiverSession internal constructor(
                     if (reconnect != null) requestAuthChannel(nowMillis, out)
                 }
                 BluetoothOutput.HandshakeTimedOut -> finish(
-                    WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "连上后 ${NearbySession.HANDSHAKE_TIMEOUT_MILLIS / 1000} 秒内握手没完成"),
+                    WirelessEndReason.Failed(
+                        WirelessStep.BLUETOOTH, "连上后 ${NearbySession.HANDSHAKE_TIMEOUT_MILLIS / 1000} 秒内握手没完成",
+                        WirelessEndReason.RetryHint.BLUETOOTH_HANDSHAKE_TIMEOUT,
+                    ),
                     nowMillis, out,
                 )
                 is BluetoothOutput.SocketRequest -> onSocketRequest(o, nowMillis, out)
@@ -643,6 +686,7 @@ class WirelessReceiverSession internal constructor(
                         finish(WirelessEndReason.ReconnectFailed("手机要求输码配对", needsPairing = true), nowMillis, out)
                         return
                     }
+                    authMode = a.mode
                     out.common(SessionEvent.AuthStarted(a.mode))
                 }
                 is HiCarAuthAction.Succeeded -> {
@@ -672,6 +716,9 @@ class WirelessReceiverSession internal constructor(
         if (request.capability.unparsedFrom != null && negotiatedFrequency == 0) {
             diag(SessionLayer.SESSION, "手机报的 WiFi 能力没有全解开，只用解开的部分：${request.capability}", out)
         }
+        if (authSucceeded && request.dataChannel == NearbySession.CHANNEL_WIFI && negotiatedFrequency == 0 && pendingDataChannel == null &&
+            config.timeouts.wifiNegotiationMillis != null
+        ) out.add(WirelessEvent.HandoffProgress(WirelessEvent.HandoffProgress.Point.NEGOTIATION_REQUEST))
         when {
             !authSucceeded -> refuse(request, DataChannelRefusal.BUSY, "认证完成之前收到数据通道协商请求", nowMillis, out)
             request.dataChannel != NearbySession.CHANNEL_WIFI ->
@@ -699,9 +746,13 @@ class WirelessReceiverSession internal constructor(
     }
 
     private fun acceptDataChannel(request: BluetoothOutput.DataChannelRequest, frequency: Int, nowMillis: Long, out: Out) {
+        val first = negotiatedFrequency == 0
         negotiatedFrequency = frequency
         val layer = checkNotNull(nearby)
         handleBluetooth(call(WirelessStep.NEGOTIATION) { layer.acceptDataChannel(request, frequency) }, nowMillis, out)
+        if (first && !ended && config.timeouts.wifiNegotiationMillis != null) {
+            out.add(WirelessEvent.HandoffProgress(WirelessEvent.HandoffProgress.Point.NEGOTIATION_REPLY))
+        }
     }
 
     private fun refuse(
@@ -727,6 +778,7 @@ class WirelessReceiverSession internal constructor(
                     diag(SessionLayer.SESSION, "手机确认的频率 $confirmed MHz 和车机给的 $negotiatedFrequency MHz 不同", out)
                 }
                 negotiationConfirmed = true
+                negotiationDeadline = null
                 out.add(WirelessEvent.DataChannelNegotiated(negotiatedFrequency))
                 // 只有热点开好了才会回协商应答：这时直接在热点上开控制监听。
                 startWifiPhase(nowMillis, out)
@@ -774,7 +826,7 @@ class WirelessReceiverSession internal constructor(
         routeWired(nowMillis, out) { it.start(nowMillis) }
     }
 
-    /** WiFi 上的控制监听开好了：向手机要 MAC，开始等手机连进来。 */
+    /** WiFi 上的控制监听开好了：先向手机要 MAC，还没有发连接串，也没开始计入网时间。 */
     private fun onWifiControlListening(port: Int, nowMillis: Long, out: Out) {
         if (wifiPort != 0) return
         if (port !in 1..65535) {
@@ -783,19 +835,32 @@ class WirelessReceiverSession internal constructor(
         }
         wifiPort = port
         macRequested = true
-        joinDeadline = nowMillis + config.timeouts.phoneJoinMillis
+        peerAddressDeadline = nowMillis + config.timeouts.peerWifiAddressMillis
+        peerAddressRetryAt = config.timeouts.peerWifiAddressRetryMillis?.let { nowMillis + it }
+        requestPeerAddress(nowMillis, out, retry = false)
+    }
+
+    private fun requestPeerAddress(nowMillis: Long, out: Out, retry: Boolean) {
         val layer = checkNotNull(nearby)
-        handleBluetooth(call(WirelessStep.PHONE_JOIN) { layer.requestPeerMac() }, nowMillis, out)
+        handleBluetooth(call(WirelessStep.PEER_WIFI_ADDRESS) { layer.requestPeerMac() }, nowMillis, out)
+        if (!ended && config.timeouts.peerWifiAddressRetryMillis != null) {
+            val point = if (retry) WirelessEvent.HandoffProgress.Point.PEER_ADDRESS_RETRY
+                else WirelessEvent.HandoffProgress.Point.PEER_ADDRESS_REQUEST
+            out.add(WirelessEvent.HandoffProgress(point))
+        }
     }
 
     /** 手机回了 MAC：发连接串（只发一次）。手机入网以连上 TCP 端口为准，MAC 只交给平台记日志。 */
     private fun onPeerMac(mac: String, nowMillis: Long, out: Out) {
         when {
             !macRequested -> diag(SessionLayer.SESSION, "还没要就收到了手机 MAC，忽略", out)
-            connectionInfoSent -> diag(SessionLayer.SESSION, "手机重复报了 MAC，忽略", out)
+            connectionInfoSent || phoneOnWifi -> diag(SessionLayer.SESSION, "已提交连接参数或手机已连进来，忽略额外的 MAC", out)
             else -> {
                 val info = connectionInfo(checkNotNull(networkInfo), wifiPort)
+                peerAddressDeadline = null
+                peerAddressRetryAt = null
                 connectionInfoSent = true
+                joinDeadline = nowMillis + config.timeouts.phoneJoinMillis
                 val layer = checkNotNull(nearby)
                 handleBluetooth(call(WirelessStep.PHONE_JOIN) { layer.sendConnectionInfo(info) }, nowMillis, out)
                 if (!ended) out.add(WirelessEvent.ConnectionInfoSent(wifiPort, mac, info.hotspotChannel))
@@ -817,6 +882,8 @@ class WirelessReceiverSession internal constructor(
                 is SessionEvent.ControlListening -> onWifiControlListening(o.port, nowMillis, out)
                 is SessionEvent.PhoneConnected -> {
                     phoneOnWifi = true
+                    peerAddressDeadline = null
+                    peerAddressRetryAt = null
                     joinDeadline = null
                     out.common(o)
                 }
@@ -844,6 +911,9 @@ class WirelessReceiverSession internal constructor(
         authAcceptDeadline = null
         authDeadline = null
         networkDeadline = null
+        negotiationDeadline = null
+        peerAddressDeadline = null
+        peerAddressRetryAt = null
         joinDeadline = null
         out.add(WirelessEvent.Ended(reason))
     }
@@ -863,7 +933,12 @@ class WirelessReceiverSession internal constructor(
         try {
             block(out)
         } catch (e: MalformedMessageException) {
-            finish(WirelessEndReason.Failed(activeStep, "数据格式不对：${e.message}"), nowMillis, out)
+            // 已知手机进入免码认证后，线流边界偶发坏帧可让调用方按同一预算重新连接；
+            // 本次认证仍终止，不接受坏帧，不改变普通扫码和真实认证拒绝。
+            val retry = if (config.trustedReconnectOnly && authMode == AuthMode.TRUSTED_RECONNECT && !authSucceeded &&
+                activeStep == WirelessStep.AUTH && e.cause is AuthJsonBoundaryException
+            ) WirelessEndReason.RetryHint.TRUSTED_AUTH_JSON_BOUNDARY else null
+            finish(WirelessEndReason.Failed(activeStep, "数据格式不对：${e.message}", retry), nowMillis, out)
         } catch (e: Exception) {
             finish(WirelessEndReason.InternalError("${activeStep.label}：${describe(e)}"), nowMillis, out)
         }

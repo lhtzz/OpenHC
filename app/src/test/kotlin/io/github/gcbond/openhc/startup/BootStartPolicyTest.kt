@@ -48,6 +48,14 @@ class BootStartPolicyTest {
     }
 
     @Test
+    fun cm591DiscoveryGetsTheEmptyStartupSlotButNeverAnAttachedPhone() {
+        assertFalse(BootStartPolicy.waitForCable(false, false, false, preferUsbDiscovery = true))
+        assertFalse(BootStartPolicy.waitForCable(false, true, false, preferUsbDiscovery = true))
+        assertTrue(BootStartPolicy.waitForCable(true, false, false, preferUsbDiscovery = true))
+        assertTrue(BootStartPolicy.waitForCable(false, false, false, preferUsbDiscovery = false))
+    }
+
+    @Test
     fun wirelessIsWantedOnlyWhenAutoConnectIsOnAndNotWiredOnly() {
         assertTrue(BootStartPolicy.wirelessWanted(wiredOnly = false, connectOnBluetooth = true))
         assertFalse(BootStartPolicy.wirelessWanted(wiredOnly = false, connectOnBluetooth = false))

@@ -122,14 +122,15 @@
     <string name="settings_bt">车机蓝牙地址</string>
     <string name="settings_bt_current_property">当前使用：%1$s（读自车机系统）</string>
     <string name="settings_bt_current_manual">当前使用：%1$s（手动填写）</string>
-    <string name="settings_bt_current_unavailable">未取得真实蓝牙地址；首次有线连接时自动生成并保存专用地址。</string>
-    <string name="settings_bt_current_wired_local">有线使用：%1$s（仅用于数据线，不用于无线）</string>
+    <string name="settings_bt_current_unavailable">车机没有可读地址；有线连接时先尝试已授权的 USB 蓝牙棒，读不到再生成虚拟地址。</string>
+    <string name="settings_bt_current_wired_override">手动指定的仅有线地址：%1$s</string>
+    <string name="settings_bt_current_wired_local">已保存的有线兜底地址：%1$s（只在没有可用地址时使用）</string>
     <string name="settings_bt_move_wired">把手填地址设为仅有线</string>
     <string name="settings_bt_move_wired_confirm">保留当前地址和有线配对，只把它改为仅供数据线连接。无线不会再使用这个手填地址。下次连接生效。</string>
     <string name="settings_bt_replace_wired_confirm">把手填地址保存为新的有线专用地址，无线不再使用它。有线身份可能改变，下次连接可能需要重新配对。</string>
     <string name="settings_bt_move_wired_done">已保存为仅有线地址</string>
     <string name="settings_bt_reset_wired">清除有线专用地址</string>
-    <string name="settings_bt_reset_wired_confirm">下次有线改用手填或系统蓝牙地址；仍读不到时会生成新的专用地址。不会删除配对记录，但地址变了可能需要重新配对。</string>
+    <string name="settings_bt_reset_wired_confirm">下次有线依次尝试手填、车机系统和已授权的蓝牙棒；都没有可用地址才生成新的虚拟地址。不会删除配对记录，但地址变了可能需要重新配对。</string>
     <string name="settings_bt_move_wired_error">无法保存有线专用地址，设置未更改</string>
     <string name="settings_bt_manual_label">手动填写（格式 AA:BB:CC:DD:EE:FF）</string>
     <string name="settings_bt_invalid">格式不对，或者是占位地址</string>
@@ -139,7 +140,7 @@
     <string name="settings_bt_candidate">%1$s（来自%2$s）</string>
     <string name="settings_bt_candidate_selected">✓ %1$s（来自%2$s）</string>
     <string name="settings_bt_read_not_found">没读到。你的车机把地址放在了本应用读不到的地方，请手动填写（可在车机上执行 adb shell getprop | grep -i bt 查找）。</string>
-    <string name="settings_bt_hint">无线需要真实蓝牙地址。已保存有线专用地址时，有线优先沿用它；否则手填优先。更换连接用的地址可能需要重新配对。</string>
+    <string name="settings_bt_hint">系统无线需要真实车机地址。有线在没有手填或系统地址时尝试 USB 蓝牙棒；更换地址可能需要重新配对。</string>
 
     <!-- 通知 -->
     <string name="notification_channel_name">投屏连接</string>
@@ -152,4 +153,6 @@
     <string name="notification_waiting_text">用数据线把华为手机插到车机上</string>
     <string name="notification_replug_text">请拔掉数据线，等 5 秒以上再插回</string>
     <string name="notification_stopping_text">正在断开连接</string>
+    <string name="settings_bt_wired_title">有线蓝牙身份</string>
+    <string name="settings_bt_wired_hint">想让有线和 USB 蓝牙无线使用同一个车机身份，留空手填地址，不设置仅有线地址。有线没有系统地址时会尝试读取已授权的蓝牙棒。</string>
 </resources>

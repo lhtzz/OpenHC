@@ -74,6 +74,7 @@ class ProjectionView @JvmOverloads constructor(
     private var surfaceListener: SurfaceListener? = null
     private val surfaces = ProjectionSurfaceSlot<Surface>({ it.isValid }) { surfaceListener?.onSurfaceChanged(it) }
     private var attachedDecoder: VideoDecoder? = null
+    private val decoderSurfaceOwner = Any()
     private var videoWidth = 0
     private var videoHeight = 0
     private var barsHidden = false
@@ -103,7 +104,7 @@ class ProjectionView @JvmOverloads constructor(
                 SurfaceListener { s ->
                     // 有 Surface 时视图一定挂在窗口上，拿得到所在的屏幕。
                     if (s != null) d.setDisplayTiming(DisplayRefreshRate.timingOf(io.github.gcbond.openhc.compat.Compat.displayOf(this)))
-                    d.setSurface(s)
+                    d.setSurface(decoderSurfaceOwner, s)
                 }
             },
         )

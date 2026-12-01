@@ -1,0 +1,141 @@
+package io.github.gcbond.openhc.startup
+
+import io.github.gcbond.openhc.core.session.EndReason
+import io.github.gcbond.openhc.core.session.SessionChannel
+import io.github.gcbond.openhc.core.session.WirelessEndReason
+import io.github.gcbond.openhc.core.session.WirelessStep
+import io.github.gcbond.openhc.startup.UsbBootDiscoveryPolicy.Trigger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class UsbBootDiscoveryPolicyTest {
+    @Test
+    fun requiresExplicitOptInAndUsbBluetoothMode() {
+        fun enabled(
+            sdk: Int = 17,
+            usb: Boolean = true,
+            wiredOnly: Boolean = false,
+            optedIn: Boolean = true,
+        ) = UsbBootDiscoveryPolicy.enabled(sdk, usb, wiredOnly, optedIn)
+        assertTrue(enabled())
+        assertTrue(enabled(sdk = 16))
+        assertFalse(enabled(sdk = 34))
+        assertFalse(enabled(usb = false))
+        assertFalse(enabled(wiredOnly = true))
+        assertFalse(enabled(optedIn = false))
+    }
+
+    @Test
+    fun verifiedUsbGrantCanStartWithoutTheBootUiReceiverButOnlyDuringStartup() {
+        val limit = BootStartPolicy.FRESH_BOOT_LIMIT_MS
+        fun accepts(trigger: Trigger, bootOpen: Boolean = false, uptime: Long = 16_000L) =
+            UsbBootDiscoveryPolicy.acceptsTrigger(trigger, bootOpen, uptime)
+        assertFalse(accepts(Trigger.BOOT_BROADCAST))
+        assertTrue(accepts(Trigger.BOOT_BROADCAST, bootOpen = true))
+        assertTrue(accepts(Trigger.USB_DEFAULT_GRANT, uptime = limit - 1))
+        assertFalse(accepts(Trigger.USB_DEFAULT_GRANT, uptime = limit))
+        assertTrue(accepts(Trigger.APP_FOREGROUND, uptime = limit * 2))
+    }
+
+    @Test
+    fun missingBootPrerequisiteAllowsDifferentSourceButDoesNotRepeatOnEveryResume() {
+        val gate = UsbBootDiscoveryPolicy.Gate()
+        assertTrue(gate.takeProbe(Trigger.BOOT_BROADCAST))
+        assertFalse(gate.takeProbe(Trigger.BOOT_BROADCAST))
+        assertTrue(gate.takeProbe(Trigger.APP_FOREGROUND))
+        assertFalse(gate.takeProbe(Trigger.APP_FOREGROUND))
+        gate.consume()
+        assertFalse(gate.takeProbe(Trigger.USB_DEFAULT_GRANT))
+    }
+
+    @Test
+    fun manualActionCanSuppressAllAutomaticSourcesForThisProcess() {
+        val gate = UsbBootDiscoveryPolicy.Gate()
+        gate.consume()
+        Trigger.entries.forEach { assertFalse(gate.takeProbe(it)) }
+    }
+
+    @Test
+    fun transientPreProjectionFailuresHaveAtMostTwoRetriesWithinTheDiscoveryWindow() {
+        val budget = UsbBootDiscoveryPolicy.RetryBudget(1000)
+        val closed = WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "closed", WirelessEndReason.RetryHint.CONTROL_CLOSED_BEFORE_WIFI)
+        val join = WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "timeout", WirelessEndReason.RetryHint.PHONE_JOIN_TIMEOUT)
+        assertEquals(UsbBootDiscoveryPolicy.Retry(1, 2, 3000), budget.next(39_000, closed, projected = false, stopped = false))
+        assertEquals(UsbBootDiscoveryPolicy.Retry(2, 2, 6000), budget.next(82_000, join, projected = false, stopped = false))
+        assertNull(budget.next(103_000, closed, projected = false, stopped = false))
+        assertEquals(1000L, budget.remainingDiscoveryMs(120_000))
+        assertFalse(budget.isOpen(121_000))
+        assertEquals(0L, budget.remainingDiscoveryMs(121_000))
+        assertNull(UsbBootDiscoveryPolicy.RetryBudget(1000).next(118_000, closed, projected = false, stopped = false))
+    }
+
+    @Test
+    fun retryDoesNotTurnAnExplicitRejectionOrUserStopIntoAnotherAttempt() {
+        val budget = UsbBootDiscoveryPolicy.RetryBudget(0)
+        val rejected = WirelessEndReason.Failed(WirelessStep.NEGOTIATION, "手机没有可用的数据通道")
+        val closed = WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "closed", WirelessEndReason.RetryHint.CONTROL_CLOSED_BEFORE_WIFI)
+        assertNull(budget.next(900, rejected, projected = false, stopped = false))
+        assertNull(budget.next(900, closed, projected = true, stopped = false))
+        assertNull(budget.next(900, closed, projected = false, stopped = true))
+        assertNull(budget.next(900, WirelessEndReason.LocalStop, projected = false, stopped = false))
+        assertEquals(1, budget.next(900, closed, projected = false, stopped = false)?.number)
+    }
+
+    @Test
+    fun earlyWifiAddressAndUdpFailuresUseTheExistingBudgetNotAdditionalAttempts() {
+        val b = UsbBootDiscoveryPolicy.RetryBudget(0)
+        val udp = WirelessEndReason.Wired(EndReason.NetworkError(SessionChannel.KEEPALIVE, "sendto failed"))
+        val tcp = WirelessEndReason.Wired(EndReason.NetworkError(SessionChannel.CONTROL, "socket closed"))
+        val address = WirelessEndReason.Failed(WirelessStep.PEER_WIFI_ADDRESS, "missing", WirelessEndReason.RetryHint.PEER_WIFI_ADDRESS_TIMEOUT)
+        assertNull(b.next(500, tcp, projected = false, stopped = false))
+        assertNull(b.next(500, udp, projected = true, stopped = false))
+        assertNull(b.next(500, udp, projected = false, stopped = true))
+        assertEquals(1, b.next(500, udp, projected = false, stopped = false)?.number)
+        assertEquals(2, b.next(7000, address, projected = false, stopped = false)?.number)
+        assertNull(b.next(14_000, address, projected = false, stopped = false))
+    }
+
+    @Test
+    fun coldDiscoveryUsesAnUptimeFloorNotAnExtraDelayOnEveryStartOrRetry() {
+        assertEquals(16_000L, UsbBootDiscoveryPolicy.coldBootDelayMs(16_000L, automaticDiscovery = true))
+        assertEquals(7_000L, UsbBootDiscoveryPolicy.coldBootDelayMs(25_000L, automaticDiscovery = true))
+        assertEquals(1L, UsbBootDiscoveryPolicy.coldBootDelayMs(31_999L, automaticDiscovery = true))
+        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(32_000L, automaticDiscovery = true))
+        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(3 * 60_000L, automaticDiscovery = true))
+        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(4_000L, automaticDiscovery = false))
+    }
+
+    @Test
+    fun silentBootCanReleaseItsBroadcastOnlyAfterForegroundServiceArmsDeferredDiscovery() {
+        fun armed(service: Boolean, radio: Boolean = false, delay: Boolean = false, retry: Boolean = false) =
+            UsbBootDiscoveryPolicy.isBackgroundArmed(service, radio, delay, retry)
+        assertFalse(armed(false, delay = true))
+        assertFalse(armed(true))
+        assertTrue(armed(true, delay = true))
+        assertTrue(armed(true, radio = true))
+        assertTrue(armed(true, retry = true))
+        assertFalse(armed(false, retry = true))
+    }
+
+    @Test
+    fun firstBluetoothControlHandshakeTimeoutCanRetryWithoutGrantingAnotherBudget() {
+        val b = UsbBootDiscoveryPolicy.RetryBudget(32_000L)
+        val timedOut = WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "no control handshake", WirelessEndReason.RetryHint.BLUETOOTH_HANDSHAKE_TIMEOUT)
+        val refused = WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "invalid handshake")
+        assertNull(b.next(40_000L, refused, projected = false, stopped = false))
+        assertNull(b.next(40_000L, timedOut, projected = false, stopped = true))
+        assertEquals(1, b.next(40_000L, timedOut, projected = false, stopped = false)?.number)
+        assertEquals(2, b.next(48_000L, timedOut, projected = false, stopped = false)?.number)
+        assertNull(b.next(60_000L, timedOut, projected = false, stopped = false))
+    }
+
+    @Test
+    fun enumerationWaitStopsAtTheDeadline() {
+        assertTrue(UsbBootDiscoveryPolicy.shouldRecheck(7_999, 8_000))
+        assertFalse(UsbBootDiscoveryPolicy.shouldRecheck(8_000, 8_000))
+        assertFalse(UsbBootDiscoveryPolicy.shouldRecheck(9_000, 8_000))
+    }
+}

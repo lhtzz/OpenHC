@@ -60,8 +60,15 @@ internal object HciProtocol {
 
     // Write_Scan_Enable values.
     const val SCAN_DISABLED = 0x00
+    const val SCAN_INQUIRY = 0x01
     const val SCAN_PAGE = 0x02
     const val SCAN_INQUIRY_AND_PAGE = 0x03
+
+    /** Read Scan Enable returns Status and Scan_Enable (inquiry bit 0, page bit 1). */
+    fun parseScanEnable(returnParams: ByteArray): Int? {
+        if (returnParams.size != 2 || returnParams[0] != 0.toByte()) return null
+        return (returnParams[1].toInt() and 0xFF).takeIf { it in SCAN_DISABLED..SCAN_INQUIRY_AND_PAGE }
+    }
 
     /** USB HCI event header (2 bytes) plus up to 255 parameter bytes. */
     const val MAX_EVENT_PACKET_SIZE = 257
@@ -354,6 +361,7 @@ internal object HciProtocol {
     val OP_REMOTE_NAME_REQUEST = opcode(0x01, 0x0019)
     val OP_REMOTE_NAME_REQUEST_CANCEL = opcode(0x01, 0x001A)
     val OP_IO_CAPABILITY_REQUEST_REPLY = opcode(0x01, 0x002B)
+    val OP_IO_CAPABILITY_REQUEST_NEGATIVE_REPLY = opcode(0x01, 0x0034)
     val OP_USER_CONFIRMATION_REQUEST_REPLY = opcode(0x01, 0x002C)
     val OP_USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY = opcode(0x01, 0x002D)
     val OP_WRITE_AUTHENTICATION_ENABLE = opcode(0x03, 0x0020)

@@ -50,7 +50,12 @@ internal class UsbBtHci private constructor(
         private val INVALID_ADDRESSES = setOf("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF", "02:00:00:00:00:00")
 
         /** The caller retains ownership of [connection] if opening fails. */
-        fun open(device: UsbDevice, connection: UsbDeviceConnection, profile: UsbBluetoothHardware.Profile): UsbBtHci {
+        fun open(
+            device: UsbDevice,
+            connection: UsbDeviceConnection,
+            profile: UsbBluetoothHardware.Profile,
+            forceClaim: Boolean = profile.knownCm591,
+        ): UsbBtHci {
             if (connection.fileDescriptor < 0) throw IOException("USB 蓝牙设备文件未打开")
             if (!profile.knownCm591 && Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
                 val raw = connection.rawDescriptors
@@ -65,7 +70,7 @@ internal class UsbBtHci private constructor(
                 val aclIn = intf.getEndpoint(pipes.aclIn.index)
                 val aclOut = intf.getEndpoint(pipes.aclOut.index)
                 // 已支持的 CM591 沿用原策略；新识别的棒不从系统驱动手里强抢接口。
-                if (!connection.claimInterface(intf, profile.knownCm591)) continue
+                if (!connection.claimInterface(intf, forceClaim)) continue
                 return try {
                     Log.i(TAG, "USB Bluetooth interface=${intf.id} event=${event.address}/${event.maxPacketSize}" +
                         " aclIn=${aclIn.address}/${aclIn.maxPacketSize} aclOut=${aclOut.address}/${aclOut.maxPacketSize}")
@@ -179,6 +184,12 @@ internal class UsbBtHci private constructor(
         },
     )
 
+    /** Read an already accessible controller without reset, firmware, or changing any Bluetooth settings. */
+    fun readAddress(timeoutMs: Int): String? = when (val result = sendCommand(HciProtocol.OP_READ_BD_ADDR, timeoutMs = timeoutMs)) {
+        is HciResult.Ok -> HciProtocol.parseBdAddr(result.value)?.takeUnless { it in INVALID_ADDRESSES }
+        is HciResult.Failed -> null
+    }
+
     /** Reset the ROM controller and read its real address before enabling incoming connections. */
     fun initialize(name: String, cancelled: () -> Boolean, log: (String) -> Unit): String {
         fun command(label: String, opcode: Int, data: ByteArray = byteArrayOf()): ByteArray {
@@ -223,8 +234,12 @@ internal class UsbBtHci private constructor(
         command("启用蓝牙配对", HciProtocol.OP_WRITE_SIMPLE_PAIRING_MODE, byteArrayOf(1))
         if (cancelled()) throw IOException("USB 蓝牙初始化已停止")
         sendCommand(HciProtocol.OP_WRITE_CLASS_OF_DEVICE, HciProtocol.encodeWriteClassOfDevice(0x000420), 900)
-        sendCommand(HciProtocol.OP_WRITE_EXTENDED_INQUIRY_RESPONSE,
+        val eir = sendCommand(HciProtocol.OP_WRITE_EXTENDED_INQUIRY_RESPONSE,
             HciProtocol.encodeWriteExtendedInquiryResponse(hicarEir(name)), 900)
+        if (verifyClassicPairing) when (eir) {
+            is HciResult.Ok -> log("控制器已确认写入经典蓝牙发现信息（车机名、FE35）")
+            is HciResult.Failed -> log("经典蓝牙发现信息写入未确认：${eir.reason}")
+        }
         log("HCI ${hciVersion.toString(16)} 就绪，ACL ${buffer.aclDataPacketLength} 字节 × ${buffer.totalNumAclPackets}")
         return address
     }

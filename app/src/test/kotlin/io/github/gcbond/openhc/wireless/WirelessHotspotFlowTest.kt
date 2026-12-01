@@ -150,6 +150,7 @@ class WirelessHotspotFlowTest {
         h.executor.execute(WirelessAction.StartWifiNetwork(9))
         val run = h.hotspots.single()
         assertEquals(listOf("start"), run.calls)
+        assertEquals("开始准备热点（手机已经认证通过）", h.logs.last())
         run.events.onReady(hotspot())
         assertEquals(listOf("ready 9"), h.results.lines)
         val net = h.results.network!!
@@ -162,16 +163,18 @@ class WirelessHotspotFlowTest {
 
         // 连接串发出后，日志说明热点方式以 TCP 连入为准，并写明端口后那一段的信道号和它的来源。
         h.executor.execute(WirelessEvent.ConnectionInfoSent(41000, "02:aa:bb:cc:dd:ee", channel = 6))
-        assertTrue(h.logs[h.logs.size - 2].contains("车机热点"))
+        val handoff = h.logs[h.logs.size - 2]
+        assertTrue(handoff.contains("连接串已交给蓝牙发送"), handoff)
+        assertTrue(handoff.contains("车机 TCP 端口"), handoff)
         assertTrue(h.logs.last().contains("信道号 6"), h.logs.last())
         assertTrue(h.logs.last().contains("2437 MHz"), h.logs.last())
         assertTrue(h.logs.last().contains(HotspotFrequencySource.ASSUMED_DEFAULT.label), h.logs.last())
         assertTrue(h.logs.none { it.contains("bb:cc:dd") }, "日志里的 MAC 要打码")
 
-        // 会话拆网：关热点；之后热点那边再来的结果不交回。
+        // 会话拆网：停止热点句柄，不承诺关闭车主的热点；之后的回调不再交回。
         h.executor.execute(WirelessAction.StopWifiNetwork(9))
         assertEquals(listOf("start", "stop"), run.calls)
-        assertEquals("关掉热点", h.logs.last())
+        assertEquals("结束本次热点会话", h.logs.last())
         run.events.onLost("合成：关掉以后")
         assertEquals(listOf("ready 9"), h.results.lines)
     }

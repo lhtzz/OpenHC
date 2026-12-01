@@ -24,10 +24,37 @@ class WiredIdentityPreferencesTest {
         assertEquals(BluetoothSource.WIRED_LOCAL, initial.source)
         assertTrue(BluetoothAddressPolicy.isLocallyAdministered(assertNotNull(initial.address)))
         val restarted = AppSettings(file.open())
-        assertEquals(initial, restarted.wiredBluetoothChoice(system, createIfMissing = true))
+        assertEquals(initial, restarted.wiredBluetoothChoice(null, createIfMissing = true))
+        assertEquals(system, restarted.wiredBluetoothChoice(system, createIfMissing = true).address)
         assertNull(restarted.manualBluetoothAddress)
         assertNull(BluetoothAddressPolicy.chooseForWireless(null, restarted.manualBluetoothAddress).address)
         assertEquals(1, file.commits)
+    }
+
+    @Test
+    fun authorizedUsbAddressSupersedesTheLegacyGeneratedAddressButDoesNotOverwriteIt() {
+        val file = PreferenceFile()
+        file.open().edit().putString("wired_local_address", manual).apply()
+        val settings = AppSettings(file.open())
+        assertEquals(BluetoothSource.USB_ADAPTER, settings.wiredBluetoothChoice(null, createIfMissing = true, usbAddress = system).source)
+        assertEquals(0, file.commits)
+        val restarted = AppSettings(file.open())
+        assertEquals(manual, restarted.wiredBluetoothChoice(null).address)
+        assertEquals(BluetoothSource.WIRED_LOCAL, restarted.wiredBluetoothChoice(null).source)
+        file.open().edit().putString("wired_local_address", system).apply()
+        assertEquals(BluetoothSource.WIRED_OVERRIDE, AppSettings(file.open()).wiredBluetoothChoice(null, usbAddress = manual).source)
+    }
+
+    @Test
+    fun diagnosticLoggingDefaultsToOnAndCanBeTurnedOffAcrossRestart() {
+        val file = PreferenceFile()
+        val settings = AppSettings(file.open())
+        assertTrue(settings.diagnosticLoggingEnabled)
+        settings.diagnosticLoggingEnabled = false
+        val restarted = AppSettings(file.open())
+        assertFalse(restarted.diagnosticLoggingEnabled)
+        restarted.diagnosticLoggingEnabled = true
+        assertTrue(AppSettings(file.open()).diagnosticLoggingEnabled)
     }
 
     @Test
@@ -40,7 +67,9 @@ class WiredIdentityPreferencesTest {
 
         assertTrue(previous.useManualBluetoothForWiredOnly())
         val restarted = AppSettings(file.open())
-        assertEquals(before.address, restarted.wiredBluetoothChoice(system).address)
+        val explicit = restarted.wiredBluetoothChoice(system, usbAddress = system)
+        assertEquals(before.address, explicit.address)
+        assertEquals(BluetoothSource.WIRED_OVERRIDE, explicit.source)
         assertNull(restarted.manualBluetoothAddress)
         assertFalse(restarted.fullScreen)
         restarted.manualBluetoothAddress = system
@@ -117,6 +146,7 @@ class WiredIdentityPreferencesTest {
             return proxy(SharedPreferences::class.java) { _, method, args ->
                 when (method) {
                     "getString", "getBoolean" -> live[args[0]] ?: args[1]
+                    "contains" -> live.containsKey(args[0])
                     "edit" -> editor(live)
                     else -> error("Unexpected preferences call: $method")
                 }

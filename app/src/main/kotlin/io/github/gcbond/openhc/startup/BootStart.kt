@@ -13,8 +13,10 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import io.github.gcbond.openhc.MainActivity
 import io.github.gcbond.openhc.connection.UsbAutoConnect
+import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
 import io.github.gcbond.openhc.platform.usb.UsbDescriber
+import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.wireless.WirelessPermissionCheck
 import io.github.gcbond.openhc.wireless.WirelessPermissions
@@ -86,12 +88,26 @@ internal object BootStart {
         return WirelessPermissions.missing(sdk, granted = granted).isEmpty() && WirelessPermissions.advertise(sdk).all(granted)
     }
 
+    fun usbDiscoveryWanted(context: Context): Boolean {
+        val wireless = WirelessPreferences(context)
+        return UsbBootDiscoveryPolicy.enabled(
+            sdk = Build.VERSION.SDK_INT,
+            usbBluetooth = wireless.usbBluetooth,
+            wiredOnly = wireless.wiredOnly,
+            optedIn = wireless.usbBootDiscovery,
+        )
+    }
+
     /** 开机打开界面以后要不要进入等插线，见 [BootStartPolicy.waitForCable]。 */
     fun waitForCable(context: Context): Boolean = BootStartPolicy.waitForCable(
         phonePlugged = phonePlugged(context),
         usbAutoConnect = UsbAutoConnect.isEnabled(context),
         wirelessWanted = wirelessWanted(context),
+        preferUsbDiscovery = usbDiscoveryWanted(context),
     )
+
+    fun wiredAvailableWithoutDialog(context: Context): Boolean =
+        AppSettings(context).wiredLwipEnabled || VpnConsent.isGranted(context)
 
     /** 开机后无线要不要自动连手机（只看设置）。 */
     fun wirelessWanted(context: Context): Boolean {

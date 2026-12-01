@@ -2,6 +2,7 @@ package io.github.gcbond.openhc.ui
 
 import android.content.Context
 import io.github.gcbond.openhc.R
+import io.github.gcbond.openhc.connection.BluetoothSource
 import io.github.gcbond.openhc.connection.EndCause
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.core.auth.AuthFailure
@@ -42,6 +43,8 @@ internal fun wirelessHint(context: Context, state: WirelessUiState): String {
         WirelessPhase.WAITING_FOR_SCAN ->
             context.getString(
                 when {
+                    state.autoReconnect && state.bluetoothSource == BluetoothSource.USB_ADAPTER ->
+                        R.string.wireless_hint_usb_boot_discovery
                     state.autoReconnect -> R.string.wireless_hint_auto
                     state.beacon is BeaconStatus.Advertising -> R.string.wireless_hint_scan_or_discovery
                     else -> R.string.wireless_hint_scan
@@ -144,6 +147,7 @@ private fun wirelessEndText(context: Context, reason: WirelessEndReason): String
             SessionStep.AUTH -> R.string.wireless_end_step_auth
             SessionStep.NEGOTIATION -> R.string.wireless_end_step_negotiation
             SessionStep.WIFI_NETWORK -> R.string.wireless_end_step_hotspot
+            SessionStep.PEER_WIFI_ADDRESS -> R.string.wireless_end_step_peer_wifi_address
             SessionStep.PHONE_JOIN -> R.string.wireless_end_step_join_hotspot
         },
         reason.detail,

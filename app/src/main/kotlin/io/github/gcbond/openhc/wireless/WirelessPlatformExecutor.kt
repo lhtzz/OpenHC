@@ -95,7 +95,7 @@ internal class WirelessPlatformExecutor(
             is WirelessEvent -> {
                 if (output is WirelessEvent.ConnectionInfoSent) {
                     log(
-                        "连接串已发给手机（端口 ${output.port}），等手机连上车机热点（以手机连上 TCP 端口为准，热点看不到终端列表）" +
+                        "连接串已交给蓝牙发送（端口 ${output.port}），等手机连上车机 TCP 端口（热点看不到终端列表）" +
                             "（手机报的 MAC ${MacText.mask(output.phoneMac)}）",
                     )
                     val hotspot = readyHotspot
@@ -270,13 +270,13 @@ internal class WirelessPlatformExecutor(
         val handle = startHotspot(events)
         synchronized(lock) { if (!closed) hotspots[id] = handle }
         if (isClosed()) return handle.stop()
-        log("开始开热点（手机已经认证通过）")
+        log("开始准备热点（手机已经认证通过）")
         handle.start()
     }
 
     private fun stopHotspot(id: Int) {
         val handle = synchronized(lock) { hotspots.remove(id) } ?: return
-        log("关掉热点")
+        log("结束本次热点会话")
         handle.stop()
     }
 

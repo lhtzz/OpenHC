@@ -14,7 +14,7 @@ package io.github.gcbond.openhc.wireless
  * 通知权限（安卓 13 起）只是让前台服务的通知显示出来，拒绝了照样连接，不算必须。
  *
  * 系统蓝牙模式下，安卓 12 起发「发现车机」还要 BLUETOOTH_ADVERTISE（见 [advertise]）。拒绝了照样能扫码。
- * USB 蓝牙棒不发这类广播，也不申请此权限。
+ * USB 蓝牙棒不用 Android 的系统蓝牙广播接口，不申请此权限。
  */
 object WirelessPermissions {
     // 直接写权限名：新版本才有的常量引用在老版本上会被 lint 当成新接口提示，值本身只是字符串。

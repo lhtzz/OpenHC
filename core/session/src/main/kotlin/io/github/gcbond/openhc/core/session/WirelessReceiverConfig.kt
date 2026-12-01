@@ -46,6 +46,8 @@ class WirelessReceiverConfig(
     val timeouts: WirelessTimeouts = WirelessTimeouts(),
     /** WiFi 阶段是否声明扬声器，规则与有线的 [ReceiverConfig.audio] 相同；null（默认）不声明。 */
     val audio: AudioSettings? = null,
+    /** 开机发现只接已配对手机，不生成二维码或接受 PIN 配对。 */
+    val trustedReconnectOnly: Boolean = false,
 ) {
     /** 本机 deviceId（64 位大写十六进制），与有线同一算法。 */
     val deviceId: String
@@ -87,8 +89,11 @@ class WirelessReceiverConfig(
         audio = audio,
     )
 
-    internal fun authConfig(pinCode: String): HiCarAuthConfig =
-        HiCarAuthConfig(identity.authService, deviceId, authEnvelopeVersion, pinCode, usbConnection = false)
+    internal fun authConfig(pinCode: String?): HiCarAuthConfig = HiCarAuthConfig(
+        identity.authService, deviceId, authEnvelopeVersion, pinCode,
+        usbConnection = false,
+        allowPinPairing = !trustedReconnectOnly,
+    )
 
     /** 认证握手应答里回给手机的车机信息：连接能力（只无线 1，无线和 USB 都支持 3）、完整车型编号、品牌。 */
     internal fun authDeviceInfo(): Map<String, String> = linkedMapOf(
@@ -114,7 +119,7 @@ class WirelessTimeouts(
     val authMillis: Long = 120_000,
     /** 开热点，从认证通过、开始开热点时算起。 */
     val networkStartMillis: Long = 10_000,
-    /** 从向手机要 MAC 起，到手机连上车机热点上的 TCP。手机连热点、拿地址可能要好几秒。 */
+    /** 从通过蓝牙提交连接参数起，到手机连上热点的 TCP；不消耗在前一步要 MAC 上。 */
     val phoneJoinMillis: Long = 20_000,
     /**
      * 车机主动回连：手机同意开认证子通道后，车机去连它的时限。手机只等约 10 秒；按 SDP 查再连比按通道号直连慢，留到 9 秒。
@@ -124,11 +129,19 @@ class WirelessTimeouts(
     val reconnectAnswerMillis: Long = 20_000,
     /** 车机主动回连：手机暂时拒绝之后，控制通道留着等手机上的确认（原厂车机拨通后也是等 120 秒）。 */
     val reconnectConfirmMillis: Long = 120_000,
+    /** 等手机回 WiFi MAC，不包含随后加入热点的时长。 */
+    val peerWifiAddressMillis: Long = phoneJoinMillis,
+    /** 旧 USB 蓝牙回连：没有回应时重发一次已有的 MAC 查询；null 不重发。 */
+    val peerWifiAddressRetryMillis: Long? = null,
+    /** 热点已就绪后等手机协商请求/确认的时限；未指定时沿用原流程。 */
+    val wifiNegotiationMillis: Long? = null,
 ) {
     init {
         require(
             authChannelAcceptMillis > 0 && authMillis > 0 && networkStartMillis > 0 && phoneJoinMillis > 0 &&
-                reconnectAuthConnectMillis > 0 && reconnectAnswerMillis > 0 && reconnectConfirmMillis > 0,
+                reconnectAuthConnectMillis > 0 && reconnectAnswerMillis > 0 && reconnectConfirmMillis > 0 &&
+                peerWifiAddressMillis > 0 && (peerWifiAddressRetryMillis == null || peerWifiAddressRetryMillis in 1 until peerWifiAddressMillis) &&
+                (wifiNegotiationMillis == null || wifiNegotiationMillis > 0),
         ) {
             "超时必须为正"
         }

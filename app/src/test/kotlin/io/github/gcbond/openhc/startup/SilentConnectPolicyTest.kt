@@ -30,6 +30,37 @@ class SilentConnectPolicyTest {
     }
 
     @Test
+    fun silentModeRunsUsbDiscoveryWithNoPhoneOnCableAndKeepsTheHomepageHidden() {
+        val usb = route(waitForCable = false, preferUsbDiscovery = true)
+        assertEquals(BootRoute.SILENT_USB_DISCOVERY, usb)
+        assertFalse(usb.opensUi)
+        assertEquals(BootRoute.SILENT_WIRED, route(waitForCable = true, preferUsbDiscovery = true))
+        assertEquals(BootRoute.SILENT_WIRED, route(waitForCable = false, preferUsbDiscovery = true, hotspotSupported = false))
+        assertEquals(
+            BootRoute.OPEN_UI,
+            SilentConnectPolicy.route(false, false, true, true, true, true, preferUsbDiscovery = true),
+        )
+    }
+
+    @Test
+    fun anAlreadyRunningUsbDiscoveryIsNotReplacedByAnIdleWiredSession() {
+        val usb = BootRoute.SILENT_USB_DISCOVERY
+        assertEquals(SilentCheck.PENDING, SilentConnectPolicy.check(usb, snapshot(wiredWaiting = true), deadlineReached = false))
+        val active = snapshot(wirelessWaiting = true, usbDiscoveryWaiting = true)
+        assertEquals(SilentCheck.WAITING, SilentConnectPolicy.check(usb, active, deadlineReached = false))
+        assertEquals(SilentCheck.WAITING, SilentConnectPolicy.check(usb, active, deadlineReached = true))
+        assertEquals(BootOutcome.SILENT_WIRELESS, SilentConnectPolicy.outcome(usb, SilentCheck.WAITING))
+    }
+
+    @Test
+    fun silentUsbFallsBackToWiredOnlyAfterTheStartupWindow() {
+        val usb = BootRoute.SILENT_USB_DISCOVERY
+        assertEquals(SilentCheck.PENDING, SilentConnectPolicy.check(usb, snapshot(wirelessWaiting = true), deadlineReached = false))
+        assertEquals(SilentCheck.WIRED_INSTEAD, SilentConnectPolicy.check(usb, snapshot(), deadlineReached = true))
+        assertTrue(SilentConnectPolicy.USB_SETTLE_LIMIT_MS >= UsbBootDiscoveryPolicy.USB_READY_WAIT_MS)
+    }
+
+    @Test
     fun withoutLocalHotspotSilentWaitsForTheCable() {
         // 安卓 8.0 以下没有本地热点、用不了无线：不管无线设置怎样，都在后台等插线。
         assertEquals(BootRoute.SILENT_WIRED, route(waitForCable = false, hotspotSupported = false))
@@ -197,14 +228,18 @@ class SilentConnectPolicyTest {
         vpnGranted: Boolean = true,
         wirelessPermissionsGranted: Boolean = true,
         hotspotSupported: Boolean = true,
-    ) = SilentConnectPolicy.route(true, waitForCable, identityLoaded, vpnGranted, wirelessPermissionsGranted, hotspotSupported)
+        preferUsbDiscovery: Boolean = false,
+    ) = SilentConnectPolicy.route(
+        true, waitForCable, identityLoaded, vpnGranted, wirelessPermissionsGranted, hotspotSupported, preferUsbDiscovery,
+    )
 
     private fun snapshot(
         wiredWaiting: Boolean = false,
         wiredBlocked: Boolean = false,
         wirelessWaiting: Boolean = false,
         hold: AutoHold? = null,
-    ) = SilentSnapshot(wiredWaiting, wiredBlocked, wirelessWaiting, hold)
+        usbDiscoveryWaiting: Boolean = false,
+    ) = SilentSnapshot(wiredWaiting, wiredBlocked, wirelessWaiting, hold, usbDiscoveryWaiting)
 
     private fun SilentSurfaceTracker.see(
         wired: Phase = Phase.IDLE,

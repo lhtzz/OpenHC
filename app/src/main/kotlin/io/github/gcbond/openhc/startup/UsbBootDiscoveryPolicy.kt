@@ -1,0 +1,81 @@
+package io.github.gcbond.openhc.startup
+
+import io.github.gcbond.openhc.core.session.EndReason
+import io.github.gcbond.openhc.core.session.SessionChannel
+import io.github.gcbond.openhc.core.session.WirelessEndReason
+
+/** 三个入口汇合到同一个 CM591 发现会话，不影响系统蓝牙和仅有线模式。 */
+internal object UsbBootDiscoveryPolicy {
+    enum class Trigger(val label: String) {
+        BOOT_BROADCAST("系统开机广播"),
+        USB_DEFAULT_GRANT("CM591 默认 USB 授权"),
+        APP_FOREGROUND("打开应用补启动"),
+    }
+
+    const val USB_READY_WAIT_MS = 8_000L
+    const val USB_RECHECK_MS = 500L
+    const val DISCOVERY_WAIT_MS = 120_000L
+    // 实车收到 BOOT_COMPLETED 已是开机后 24～25 秒。先准备棒和前台服务，到这个时间才对手机公布。
+    const val BOOT_SETTLE_UPTIME_MS = 32_000L
+    private val retryDelaysMs = longArrayOf(3_000L, 6_000L)
+
+    /** 一个自动发现周期内，限时两次。时间取从开机开始的单调时钟，不用校时会改变的墙钟。 */
+    class RetryBudget(private val startedAtMs: Long) {
+        private var used = 0
+
+        fun next(nowMs: Long, reason: WirelessEndReason?, projected: Boolean, stopped: Boolean): Retry? {
+            // 刚接通 TCP 后的 UDP 保活网络错误也可当作暂态；出画之后或其它错误不自动重开。
+            val keepalive = (reason as? WirelessEndReason.Wired)?.reason as? EndReason.NetworkError
+            val canRetry = (reason as? WirelessEndReason.Failed)?.retryHint != null || keepalive?.channel == SessionChannel.KEEPALIVE
+            if (projected || stopped || !canRetry) return null
+            val delayMs = retryDelaysMs.getOrNull(used) ?: return null
+            return if (isOpen(nowMs + delayMs)) Retry(++used, retryDelaysMs.size, delayMs) else null
+        }
+
+        fun isOpen(nowMs: Long): Boolean = nowMs - startedAtMs in 0 until DISCOVERY_WAIT_MS
+
+        fun remainingDiscoveryMs(nowMs: Long): Long = (DISCOVERY_WAIT_MS - (nowMs - startedAtMs)).coerceIn(0L, DISCOVERY_WAIT_MS)
+    }
+
+    data class Retry(val number: Int, val total: Int, val delayMs: Long)
+
+    /** 只延后 CM591 的自动入口；用单调开机时长，校时不会推迟，也不叠加到热启动或手动连接。 */
+    fun coldBootDelayMs(nowSinceBootMs: Long, automaticDiscovery: Boolean): Long =
+        if (automaticDiscovery) (BOOT_SETTLE_UPTIME_MS - nowSinceBootMs).coerceIn(0L, BOOT_SETTLE_UPTIME_MS) else 0L
+
+    /** 已进前台的缓冲/重试都能在后台自己继续，开机观察器不必一直握广播或提前让给有线。 */
+    fun isBackgroundArmed(foreground: Boolean, radioReady: Boolean, coldBootPending: Boolean, retryPending: Boolean): Boolean =
+        foreground && (radioReady || coldBootPending || retryPending)
+
+    fun availableOn(sdk: Int): Boolean = sdk in 16..17
+
+    fun enabled(
+        sdk: Int,
+        usbBluetooth: Boolean,
+        wiredOnly: Boolean,
+        optedIn: Boolean,
+    ): Boolean = availableOn(sdk) && usbBluetooth && !wiredOnly && optedIn
+
+    // 静默只决定是否显示首页，不能挡住已启用的后台发现。
+    fun acceptsTrigger(trigger: Trigger, bootOpen: Boolean, sinceBoot: Long): Boolean = when (trigger) {
+        Trigger.BOOT_BROADCAST -> bootOpen
+        // 只在系统启动窗口借用这个入口，不把平时重插 USB 当作开机。不依赖 BOOT_COMPLETED 是否送到。
+        Trigger.USB_DEFAULT_GRANT -> BootStartPolicy.isFreshBoot(sinceBoot)
+        // 界面已经由车主打开，和是否允许车机开机打开界面无关。
+        Trigger.APP_FOREGROUND -> true
+    }
+
+    /** 前置条件没通过时其它来源还可补一次；开始广播会话/手动操作后不再自动进入。由调度线程使用。 */
+    class Gate {
+        private val checked = mutableSetOf<Trigger>()
+        private var consumed = false
+
+        fun takeProbe(trigger: Trigger): Boolean = !consumed && checked.add(trigger)
+
+        fun consume() {
+            consumed = true
+        }
+    }
+
+    fun shouldRecheck(now: Long, deadline: Long): Boolean = now < deadline
+}

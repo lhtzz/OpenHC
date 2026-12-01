@@ -100,27 +100,35 @@ class BluetoothAddressPolicyTest {
     }
 
     @Test
-    fun wiredGeneratesOnlyWhenNeededAndThenKeepsTheSavedChoice() {
+    fun wiredPrefersExplicitThenSystemThenUsbAndUsesTheOldVirtualAddressOnlyAsFallback() {
+        val usb = "30:11:22:33:44:55"
         var generated = 0
         val create = { generated++; manual }
         val fallback = BluetoothChoice(manual, BluetoothSource.WIRED_LOCAL)
         assertEquals(BluetoothChoice(property, BluetoothSource.SYSTEM_PROPERTY),
-            BluetoothAddressPolicy.chooseForWired(property, null, null, create))
+            BluetoothAddressPolicy.chooseForWired(property, null, manual, usbAddress = usb, createLocal = create))
+        val usbChoice = BluetoothAddressPolicy.chooseForWired("02:00:00:00:00:00", null, manual, usbAddress = usb, createLocal = create)
+        assertEquals(BluetoothChoice(usb, BluetoothSource.USB_ADAPTER), usbChoice)
+        assertEquals(BluetoothChoice(manual, BluetoothSource.WIRED_OVERRIDE),
+            BluetoothAddressPolicy.chooseForWired(property, usb, manual, explicitLocal = true, usbAddress = usb, createLocal = create))
+        assertEquals(fallback,
+            BluetoothAddressPolicy.chooseForWired(null, null, manual, usbAddress = "FF:FF:FF:FF:FF:FF", createLocal = create))
         assertEquals(0, generated)
-        assertEquals(fallback, BluetoothAddressPolicy.chooseForWired(null, null, null, create))
-        assertEquals(fallback, BluetoothAddressPolicy.chooseForWired(property, null, manual, create))
-        assertEquals(fallback, BluetoothAddressPolicy.chooseForWired(null, property, manual, create),
-            "后来为无线填真实地址，不改变既有有线身份")
+        assertEquals(fallback, BluetoothAddressPolicy.chooseForWired(null, null, null, createLocal = create))
         assertEquals(1, generated)
+
+        val host = HostIdentity("000000", "00", "合成品牌", "合成车机")
+        assertEquals(NearbySession.deviceId(host, usb), NearbySession.deviceId(host, usbChoice.address))
+        assertNotEquals(NearbySession.deviceId(host, usb), NearbySession.deviceId(host, fallback.address))
     }
 
     @Test
     fun movingAManualAddressToWiredOnlyKeepsTheUsbIdentityNotTheWirelessOverride() {
         val host = HostIdentity("000000", "00", "合成品牌", "合成车机")
         val before = BluetoothAddressPolicy.chooseForWired(property, manual, null)
-        val after = BluetoothAddressPolicy.chooseForWired(property, null, manual)
+        val after = BluetoothAddressPolicy.chooseForWired(property, null, manual, explicitLocal = true)
         assertEquals(NearbySession.deviceId(host, before.address), NearbySession.deviceId(host, after.address))
-        assertEquals(BluetoothSource.WIRED_LOCAL, after.source)
+        assertEquals(BluetoothSource.WIRED_OVERRIDE, after.source)
         assertEquals(BluetoothChoice(property, BluetoothSource.SYSTEM_PROPERTY), BluetoothAddressPolicy.chooseForWireless(property, null))
         assertNull(BluetoothAddressPolicy.chooseForWireless(null, null).address)
     }

@@ -109,7 +109,7 @@
 
         <!--
             车机屏幕可能会旋转、切换昼夜，界面自己处理，不重建 Activity。
-            singleTop：插线拉起时（会话中途手机重新枚举也会再拉一次）交给已有的界面（onNewIntent），不叠新界面。
+            singleTop：正常打开时尽量复用现有界面。系统的手机 USB 入口在下面独立判断。
         -->
         <activity
             android:name=".MainActivity"
@@ -124,14 +124,22 @@
 
         <!--
             插线就连（设置「插线时不再弹窗」，默认关，开关启停这个别名）：启用时插上华为、荣耀手机，系统问用不用本应用打开，
-            授权框也带「默认使用」勾选框；勾过以后系统直接授权并拉起 MainActivity。停用时系统不认本应用能处理手机，
-            插线不拉起，框里也没有「默认使用」。
+            授权框也带「默认使用」勾选框；勾过以后系统直接授权并通知无界面入口。无线连着时不打开首页或投屏页。
+            保留已有别名和设备过滤器；停用时系统不认本应用能处理手机，插线不拉起，框里也没有「默认使用」。
         -->
+        <activity
+            android:name=".connection.PhoneUsbAttachActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <activity-alias
             android:name=".UsbAttachAlias"
             android:enabled="false"
             android:exported="true"
-            android:targetActivity=".MainActivity">
+            android:targetActivity=".connection.PhoneUsbAttachActivity">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>
@@ -139,6 +147,42 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/usb_device_filter" />
         </activity-alias>
+
+        <!-- 用户自选：仅匹配已实测识别的蓝牙棒，不用有线入口，也不启动无线连接。 -->
+        <activity
+            android:name=".connection.UsbBluetoothAttachActivity"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_bluetooth_default_filter" />
+        </activity>
+
+        <!-- CM591 独立开关，避免原 A729 授权设置意外接管一款新设备。 -->
+        <activity
+            android:name=".connection.Cm591UsbBluetoothAttachActivity"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_bluetooth_cm591_filter" />
+        </activity>
 
         <!-- 开机自动打开（设置里的开关启停它，默认停用）：开机广播只有系统能发。 -->
         <receiver

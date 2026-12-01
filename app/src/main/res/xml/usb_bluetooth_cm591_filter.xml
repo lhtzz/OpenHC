@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CM591 10D7:B012，在旧系统过滤器里写十进制。 -->
+    <usb-device vendor-id="4311" product-id="45074" />
+</resources>

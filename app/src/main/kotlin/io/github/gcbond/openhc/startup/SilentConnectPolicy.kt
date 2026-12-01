@@ -32,10 +32,13 @@ enum class BootRoute {
 
     /** 无线在后台待命（等用无线连成功过的手机蓝牙连上车机）。 */
     SILENT_WIRELESS,
+
+    /** 在前台服务里运行 CM591 发现，不显示首页。 */
+    SILENT_USB_DISCOVERY,
     ;
 
     /** 这条路要打开界面。 */
-    val opensUi: Boolean get() = this != SILENT_WIRED && this != SILENT_WIRELESS
+    val opensUi: Boolean get() = this != SILENT_WIRED && this != SILENT_WIRELESS && this != SILENT_USB_DISCOVERY
 }
 
 /** 静默开机后，后台等待现在怎样了。 */
@@ -69,12 +72,17 @@ class SilentSnapshot(
     val wirelessWaiting: Boolean,
     /** 「自动连接手机」能不能起作用；还没判断过为 null。 */
     val wirelessHold: AutoHold?,
+    /** CM591 自动发现已进入前台服务；不能把普通无线或空闲有线当作发现已启动。 */
+    val usbDiscoveryWaiting: Boolean = false,
 )
 
 object SilentConnectPolicy {
 
     /** 握着开机广播等后台等待建立的上限（毫秒）。到点还没建立的按 [check] 的规则收尾。 */
     const val SETTLE_LIMIT_MS = 5_000L
+
+    /** 含 USB 枚举等待，不把广播一直握到手机连上。 */
+    const val USB_SETTLE_LIMIT_MS = UsbBootDiscoveryPolicy.USB_READY_WAIT_MS + 500L
 
     /** 握着开机广播期间每隔多久看一次。 */
     const val POLL_MS = 250L
@@ -93,11 +101,13 @@ object SilentConnectPolicy {
         vpnGranted: Boolean,
         wirelessPermissionsGranted: Boolean,
         hotspotSupported: Boolean,
+        preferUsbDiscovery: Boolean = false,
     ): BootRoute = when {
         !silent -> BootRoute.OPEN_UI
         !identityLoaded -> BootRoute.UI_FOR_IDENTITY
         waitForCable || !hotspotSupported -> wiredRoute(vpnGranted)
         !wirelessPermissionsGranted -> BootRoute.UI_FOR_PERMISSIONS
+        preferUsbDiscovery -> BootRoute.SILENT_USB_DISCOVERY
         else -> BootRoute.SILENT_WIRELESS
     }
 
@@ -116,6 +126,11 @@ object SilentConnectPolicy {
         BootRoute.SILENT_WIRED -> when {
             s.wiredWaiting -> SilentCheck.WAITING
             s.wiredBlocked || deadlineReached -> SilentCheck.OPEN_UI
+            else -> SilentCheck.PENDING
+        }
+        BootRoute.SILENT_USB_DISCOVERY -> when {
+            s.usbDiscoveryWaiting -> SilentCheck.WAITING
+            deadlineReached -> SilentCheck.WIRED_INSTEAD
             else -> SilentCheck.PENDING
         }
         BootRoute.SILENT_WIRELESS -> when {

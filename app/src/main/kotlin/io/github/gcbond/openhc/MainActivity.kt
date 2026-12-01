@@ -28,6 +28,7 @@ import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.ConnectionUiState
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.connection.Notice
+import io.github.gcbond.openhc.connection.PhoneUsbAttachActivity
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.StartPolicy
 import io.github.gcbond.openhc.platform.net.VpnConsent
@@ -228,9 +229,9 @@ class MainActivity : Activity() {
             actions = HomeActions(
                 onStart = { requestStart(StartKind.START) },
                 onStop = { controller.stop() },
-                onRetryNow = { controller.retryNow() },
+                onRetryNow = { wireless.yieldToWired(controller::retryNow) },
                 onGrantVpn = { requestStart(StartKind.START) },
-                onResetTrustStore = { controller.resetTrustStoreAndStart() },
+                onResetTrustStore = { wireless.yieldToWired(controller::resetTrustStoreAndStart) },
                 phonePlugged = { BootStart.phonePlugged(this) },
             ),
             wirelessActions = WirelessActions(
@@ -395,6 +396,7 @@ class MainActivity : Activity() {
         } catch (e: RuntimeException) {
             Log.w(TAG, "注册 USB 接入监听失败，仍可手动连接", e)
         }
+        if (wireless.phoneOnWireless) return
         controller.checkCableStart(wakeSession = false, allowStart = true) {
             if (projectionHostStarted && !isFinishing && (settings.wiredLwipEnabled || VpnConsent.isGranted(this))) {
                 requestStart(StartKind.USB_PRESENT)
@@ -465,36 +467,39 @@ class MainActivity : Activity() {
             if (BootStart.waitForCable(this)) {
                 Log.i(TAG, "开机自动打开：开始等插线")
                 requestStart(StartKind.BOOT)
+            } else if (BootStart.usbDiscoveryWanted(this)) {
+                Log.i(TAG, "开机自动打开：CM591 自动发现已启用，不抢空闲有线等待槽")
             } else {
                 Log.i(TAG, "开机自动打开：不等插线（插线时由系统拉起本应用再开始有线），无线自动连手机")
             }
         } else if (intent?.action == BootStartPolicy.ACTION_SHOW_PROJECTION) {
-            Log.i(TAG, "开机静默连接：手机连上了，界面带到前台")
+            Log.i(TAG, "手机已连上，投屏界面带到前台")
         } else {
             handleUsbAttach(intent)
         }
     }
 
     private fun handleUsbAttach(intent: Intent?) {
-        if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+        if (intent?.action != PhoneUsbAttachActivity.ACTION_PHONE_USB_GRANTED) return
         // 任务最初是插线拉起的话，从「最近任务」重开时系统会把那次的 Intent 再给一遍，那不是插线。
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        checkUsbAttach(intent, openedBySystem = true)
+        checkUsbAttach(intent)
     }
 
-    private fun checkUsbAttach(intent: Intent, openedBySystem: Boolean = false) {
+    private fun checkUsbAttach(intent: Intent) {
         @Suppress("DEPRECATION")
         val device = try {
             intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
         } catch (e: RuntimeException) {
             return
         }
-        val mode = device?.let(UsbDescriber::phoneMode)
-        // 一些旧车机的 Activity 接入 Intent 不带设备；调度线程会再看真实设备列表。
-        val allowStart = mode?.let(StartPolicy::newCablePhone) ?: openedBySystem
+        val mode = device?.let(UsbDescriber::phoneMode) ?: return
+        val allowStart = StartPolicy.newCablePhone(mode)
         if (!allowStart && mode != PhoneUsbMode.NCM) return
-        // 只有系统按默认应用拉起时才记录，不把普通广播当作用户已经选过默认应用。
-        if (openedBySystem && (mode != null || BootStart.phonePlugged(this))) settings.usbAttachAccepted = true
+        if (wireless.phoneOnWireless) {
+            DiagnosticLog.log(TAG, "无线已连接：忽略 USB 接入事件，有线仍停止")
+            return
+        }
         controller.checkCableStart(wakeSession = true, allowStart = allowStart) {
             if (projectionHostStarted && !isFinishing) requestStart(StartKind.USB_ATTACHED)
         }
@@ -516,7 +521,11 @@ class MainActivity : Activity() {
 
     /** 开始前的运行时权限按顺序问，每样只自动问一次；问完（同意与否）接着 [continueStart]。 */
     private fun askNextPermission() {
-        if (pendingStart == null) return
+        val kind = pendingStart ?: return
+        if (kind.plugged && wireless.phoneOnWireless) {
+            pendingStart = null
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !settings.notificationPermissionAsked &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -613,9 +622,7 @@ class MainActivity : Activity() {
             wireless.yieldToPluggedCable(controller::startPluggedCable)
             return
         }
-        if (wireless.blocksWired) return
-        wireless.yieldToWired()
-        controller.start()
+        wireless.yieldToWired(controller::start)
     }
 
     private companion object {

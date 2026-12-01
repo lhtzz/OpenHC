@@ -290,6 +290,8 @@ object WirelessReducer {
         return when (event) {
             is WirelessEvent.PairingReady ->
                 state.copy(phase = WirelessPhase.WAITING_FOR_SCAN, step = null, qrCode = event.qrCode, pinCode = event.pinCode)
+            WirelessEvent.TrustedReconnectReady ->
+                state.copy(phase = WirelessPhase.WAITING_FOR_SCAN, step = null, qrCode = null, pinCode = null)
             // 手机连上了，二维码没用了；连接码留着，手机万一要求手输时还看得到。
             is WirelessEvent.PhoneBluetoothConnected ->
                 connecting(state, WirelessStep.BLUETOOTH_HANDSHAKE).copy(qrCode = null, phoneConnected = true)
@@ -298,7 +300,7 @@ object WirelessReducer {
             // 热点开好了才会回协商应答：协商完直接发网络信息。
             is WirelessEvent.DataChannelNegotiated -> connecting(state, WirelessStep.SENDING_NETWORK)
             // 热点在握手、认证途中或协商之前开好，不打断当前这一步。
-            is WirelessEvent.WifiNetworkReady -> state
+            is WirelessEvent.WifiNetworkReady, is WirelessEvent.HandoffProgress -> state
             is WirelessEvent.ConnectionInfoSent -> connecting(state, WirelessStep.WAITING_PHONE_JOIN)
             is WirelessEvent.Ended -> stopping(state)
         }

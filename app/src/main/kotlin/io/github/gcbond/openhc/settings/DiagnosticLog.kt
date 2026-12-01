@@ -36,10 +36,13 @@ object DiagnosticLog {
     private val nameFormat = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
     private var file: File? = null
     private val lock = Any()
+    @Volatile internal var recordingEnabled: Boolean = true
+        private set
 
     /** 应用启动时调一次。拿不到私有目录就只往 logcat 写。 */
-    fun init(context: Context) {
+    fun init(context: Context, enabled: Boolean) {
         synchronized(lock) {
+            recordingEnabled = enabled
             file = try {
                 File(context.applicationContext.filesDir, FILE_NAME)
             } catch (e: RuntimeException) {
@@ -47,6 +50,9 @@ object DiagnosticLog {
             }
         }
     }
+
+    /** 关掉即停止追加，已有日志保留；与文件写入串行，返回后不会追加一条旧记录。 */
+    internal fun setRecordingEnabled(enabled: Boolean) = synchronized(lock) { recordingEnabled = enabled }
 
     /** 当前日志文件；没有初始化或不可写时为 null。 */
     fun file(): File? = synchronized(lock) { file }
@@ -62,9 +68,11 @@ object DiagnosticLog {
      * 写文件失败只往 logcat 记一次，不抛异常——诊断日志不能影响投屏。
      */
     fun log(tag: String, message: String) {
-        Log.i(tag, message)
+        if (!recordingEnabled) return
         try {
             synchronized(lock) {
+                if (!recordingEnabled) return
+                Log.i(tag, message)
                 val target = file ?: return
                 if (target.length() > MAX_BYTES) trim(target)
                 val line = "${timeFormat.format(Date())} $tag/$message\n"
@@ -81,7 +89,7 @@ object DiagnosticLog {
     fun clear(): Boolean = synchronized(lock) {
         val target = file ?: return@synchronized false
         try {
-            clearConnectionLogFile(target)
+            clearDiagnosticFile(target)
         } catch (e: RuntimeException) {
             Log.w(TAG, "清空诊断日志失败：${e.javaClass.simpleName}")
             false
@@ -92,7 +100,11 @@ object DiagnosticLog {
     fun read(): String = synchronized(lock) {
         val target = file ?: return@synchronized "没有可用的日志文件"
         try {
-            if (!target.exists()) "暂无连接日志，之后的连接仍会记录。" else target.readText(Charsets.UTF_8)
+            when {
+                target.exists() -> target.readText(Charsets.UTF_8)
+                recordingEnabled -> "暂无连接日志，之后的连接会记录。"
+                else -> "暂无连接日志；日志记录已关闭。"
+            }
         } catch (e: RuntimeException) {
             "读日志失败：${e.javaClass.simpleName}"
         } catch (e: IOException) {
@@ -128,5 +140,24 @@ object DiagnosticLog {
 }
 
 /** 只清选定的普通文件；已经没有日志也算成功，不能删除目录或清理其它文件。 */
-internal fun clearConnectionLogFile(target: File): Boolean =
+internal fun clearDiagnosticFile(target: File): Boolean =
     !target.exists() || (target.isFile && target.delete())
+
+internal enum class LogClearResult { CONNECTION_ONLY, BOTH, CRASH_FAILED, CONNECTION_FAILED, NONE }
+
+/** 选「全部」时两个文件都要尝试，即使第一个失败。 */
+internal fun clearDiagnosticLogs(
+    includeCrash: Boolean,
+    clearConnection: () -> Boolean,
+    clearCrash: () -> Boolean,
+): LogClearResult {
+    val connection = clearConnection()
+    if (!includeCrash) return if (connection) LogClearResult.CONNECTION_ONLY else LogClearResult.NONE
+    val crash = clearCrash()
+    return when {
+        connection && crash -> LogClearResult.BOTH
+        connection -> LogClearResult.CRASH_FAILED
+        crash -> LogClearResult.CONNECTION_FAILED
+        else -> LogClearResult.NONE
+    }
+}

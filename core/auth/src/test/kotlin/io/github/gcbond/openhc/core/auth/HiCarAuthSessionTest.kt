@@ -244,6 +244,37 @@ class HiCarAuthSessionTest {
     }
 
     @Test
+    fun wirelessTrustedOnlyDoesNotNegotiatePinButStillVerifiesTrustedProof() {
+        val store = pairedStore()
+        val before = TrustStoreCodec.encode(store.snapshot())
+        val vector = Vectors.scenario("sts")
+        fun start() = HiCarAuthSession(
+            HiCarAuthConfig(
+                Synthetic.SERVICE, Synthetic.CAR_ID, env["version"]!!.jsonPrimitive.content,
+                usbConnection = false, allowPinPairing = false,
+            ),
+            KotlinAccessoryAuthenticator.factory(store, SequenceRandom(Vectors.string(vector, "carSeed"))),
+            SecureRandom(),
+            { carInfo },
+        )
+        val pairing = start()
+        val actions = pairing.feed(bytes(handshake(true, usb = false)))
+        assertEquals(AuthFailure.NotTrusted, actions.filterIsInstance<HiCarAuthAction.Failed>().single().failure)
+        assertTrue(actions.sentText().isEmpty())
+        assertTrue(pairing.isFinished)
+
+        val trusted = start()
+        val reply = trusted.feed(bytes(handshake(false, usb = false)))
+        val accepted = assertIs<HiCarAuthAction.HandshakeAnswered>(reply.last())
+        assertEquals(AuthMode.TRUSTED_RECONNECT, accepted.mode)
+        assertNull(accepted.pinCode)
+        val exchange = Vectors.phoneMessages("sts").flatMap { trusted.feed(bytes(phoneEnvelope(3, it))) }
+        val success = assertIs<HiCarAuthAction.Succeeded>(exchange.last())
+        assertEquals(Vectors.string(vector, "sessionKey"), success.sessionKey.toHex())
+        assertContentEquals(before, TrustStoreCodec.encode(store.snapshot()))
+    }
+
+    @Test
     fun wirelessHandshakeIsNotSupportedYet() {
         val s = session(InMemoryTrustStore(), "x")
         val actions = s.feed(bytes(handshake(true, usb = false)))
@@ -394,6 +425,22 @@ class HiCarAuthSessionTest {
         // 字符串里的括号、转义的引号不影响分帧
         val tricky = bytes("{\"a\":\"}{\\\"]\"}{\"b\":[{}]}")
         assertEquals(listOf("{\"a\":\"}{\\\"]\"}", "{\"b\":[{}]}"), AuthJsonFramer().feed(tricky, 0, tricky.size))
+    }
+
+    @Test
+    fun jsonBoundaryErrorIsClassifiedWithoutAcceptingPaddingOrLoggingBytes() {
+        val s = session(InMemoryTrustStore(), "x")
+        s.feed(bytes(handshake(true)))
+        val invalid = assertFailsWith<MalformedMessageException> { s.feed(byteArrayOf(0) + bytes(handshake(true))) }
+        assertIs<AuthJsonBoundaryException>(invalid.cause)
+        assertEquals("认证消息必须是 JSON 对象（边界：NUL）", invalid.message)
+        assertTrue(s.isFinished)
+        assertEquals(emptyList(), s.feed(bytes(handshake(true))))
+
+        val framer = AuthJsonFramer()
+        val text = bytes("x-private")
+        val diagnostic = assertFailsWith<MalformedMessageException> { framer.feed(text, 0, text.size) }
+        assertEquals("认证消息必须是 JSON 对象（边界：其它 ASCII 字符）", diagnostic.message)
     }
 
     @Test
