@@ -1,17 +1,39 @@
 # OpenHC · 比亚迪宋 DM 2017 车机适配
 
-**开源的 HiCar 车机端。** 装在安卓车机上，华为手机用数据线或无线投屏到车机屏幕。本分支 `OpenHC-byd-songdm-2017` 面向比亚迪宋 DM 2017 的 Android 4.2.2 车机，代码基线为 OpenHC `0.3.0-android4`，本机 OHiCar 版本为 `v40229`。
+**开源的 HiCar 车机端。** 装在安卓车机上，华为手机用数据线或无线投屏到车机屏幕。本分支 `OpenHC-byd-songdm-2017` 面向比亚迪宋 DM 2017 的 Android 4.2.2 车机，代码基线为 OpenHC `0.3.0-android4`，当前源码版本为 `0.3.0-songdm17-v40233`（最近一次实车验证基线为 `v40229`）。
 
-[更新记录](CHANGELOG.md) · [有线免 VPN](docs/ANDROID4-NOVPN.md) · [USB 蓝牙无线与开机发现](docs/ANDROID4-USB-BLUETOOTH.md) · [从源码构建](#构建)
+[更新记录](CHANGELOG.md) · [有线免 VPN](docs/ANDROID4-NOVPN.md) · [USB 蓝牙无线与开机发现](docs/ANDROID4-USB-BLUETOOTH.md) · [本地构建与签名](docs/LOCAL-BUILD-AND-SIGNING.md) · [从源码构建](#构建)
 
 最低安装要求为 Android 4.1（API 16），不代表其它车机都能正常连接。按本分支指引构建 OHiCar；[上游 OpenHC 安装包](https://github.com/GGBondLab/OpenHC/releases/latest)不是本分支的车机适配包。
+
+## 版本与验证状态
+
+| 项 | 值 |
+|---|---|
+| 分支 | `OpenHC-byd-songdm-2017` |
+| 源码基线 | 提交 `2048e03`（v40229 适配基线） |
+| 当前源码版本 | `0.3.0-songdm17-v40233`（versionCode 40233） |
+| 默认发布包名 | `io.github.gcbond.ohicar`（`-Popenhc.api17Profile=ohicar`） |
+| songdm17 共存包 | 包名 `io.github.gcbond.openhc.songdm17`，应用名 `OpenHC`（`-Popenhc.api17Profile=songdm17`） |
+| 最新本地构建 | `OpenHC-v40233.apk`（6,809,029 B，SHA-256 `10973CEE8CC77843046C58061F5D6C3BA79BD1E2C5F0CC29EB82FC88AE5E99FD`） |
+| 最低系统 | Android 4.1（API 16） |
+| 最近验证基线 | v40229：1,260 项单元测试通过；v1 签名及 Android 4.1/4.2 校验通过；内嵌连接身份、原生库与 v40228 基线一致；APK SHA-256 `9EC6D5FBD67DC7A2941E9CC3B6AA3728F0199306E17D5C8C285A9FD9D2A9FF55` |
+| 待复测 | v40229 的冷启动无线稳定性；v40230 移除 A729 专用支持并新增 songdm17 共存包、v40231 调整默认设置、v40232 新增开机广播延迟、v40233 改应用名与版本名，均未单独上车验证 |
+
+发布构建、签名和校验的完整步骤见 [本地构建与签名](docs/LOCAL-BUILD-AND-SIGNING.md)。
+
+## 默认设置（v40231 起）
+
+新安装默认：**全屏显示关、插线自动连接开、主题浅色、记录诊断日志关、导航声道 10、音乐声道 6、开机广播延迟 10 秒**。
+
+其他常用默认：仅有线连接关、有线免 VPN 开、使用 USB 蓝牙棒关、车机自带热点关、开机自动启动关、CM591 开机自动发现关、系统蓝牙自动回连开、把手机的声音放到车机上开、方向盘媒体键开。设置页里保存过的值优先于默认值。
 
 ## 连接条件
 
 装在**车机**上，不是手机上。需要车机允许安装 APK，不需要 root、ADB、系统签名或车机预装 HiCar，也不需要注册账号。
 
 - **有线**：车机需能访问手机切换后的 USB 网卡，手机需关闭「USB 调试」。默认用应用内 lwIP；若此前保存了 VPN 模式，可在「设置 → 连接方式 → 有线免 VPN」切换，下次连接生效。
-- **无线**：有可用的系统经典蓝牙时可走系统蓝牙；只有原车蓝牙音乐、电话功能不代表第三方应用能访问它。也可用 CM591（`10D7:B012`）代替系统蓝牙；其它标准 USB HCI 设备仅尝试手动扫码，需逐款验证。
+- **无线**：有可用的系统经典蓝牙时可走系统蓝牙；只有原车蓝牙音乐、电话功能不代表第三方应用能访问它。也可用 CM591（`10D7:B012`）代替系统蓝牙；其它标准 USB HCI 设备仅尝试手动扫码，需逐款验证。需要主机加载厂商固件的型号（如 Realtek RTL8761 系列的 `0BDA:A729`）已移除专用支持。
 - **热点**：蓝牙用于发现、认证和网络协商，手机最终加入车机 Wi‑Fi 热点传输投屏。旧车机无法稳定创建应用热点时，可改用已验证的车机自带热点。
 - **手机**：需要支持 HiCar。本分支有华为 Mate 70 Pro+ 的实车记录，不保证其它手机或系统版本可用。
 
@@ -27,14 +49,14 @@
 
 ## 使用
 
-1. 车机安装 OHiCar。已有 OHiCar 时优先用相同包名和签名覆盖升级，保留设置和配对；不要为升级先清理数据。
+1. 车机安装 OHiCar。已有 OHiCar 时优先用相同包名和签名覆盖升级，保留设置和配对；不要为升级先清理数据。若要和现有版本并存测试，可另打一个改过包名的安装包（见 [本地构建与签名](docs/LOCAL-BUILD-AND-SIGNING.md)），不同包名不能互相覆盖升级。
 2. **有线**：首页点「开始」后插数据线，首次按手机提示确认并输入车机显示的连接码。
 3. **USB 蓝牙无线**：在「设置 → 连接方式」关闭「只用数据线连接」、开启「使用 USB 蓝牙棒」，按提示授权，再从首页开始无线并扫码。先确认能认证、加入热点并正常投屏。
-4. **CM591 开机发现（可选）**：先完成一次无线投屏并为 CM591 设置默认 USB 授权，再到「设置 → 启动」开启「CM591 开机自动发现」。v40229 冷启动满 32 秒才开始自动发现，不主动拨号；手机提示确认时仍需点「连接」。失败可回到手动扫码。
+4. **CM591 开机发现（可选）**：先完成一次无线投屏并为 CM591 设置默认 USB 授权，再到「设置 → 启动」开启「CM591 开机自动发现」。开机广播延迟默认 10 秒（可选 5～32 秒，v40229 曾固定 32 秒），不主动拨号；手机提示确认时仍需点「连接」。失败可回到手动扫码。
 
 ## 实车验证范围
 
-此前版本已在 Android 4.2.2 + Mate 70 Pro+ 上验证有线免 VPN、CM591 手动无线投屏，开机发现也有成功记录。**v40229 的冷启动无线成功率尚待多次实车复测**；详细步骤和日志阶段见 [USB 蓝牙无线与开机发现](docs/ANDROID4-USB-BLUETOOTH.md)。
+此前版本已在 Android 4.2.2 + Mate 70 Pro+ 上验证有线免 VPN、CM591 手动无线投屏，开机发现也有成功记录。**v40229 的冷启动无线成功率尚待多次实车复测**；v40230 仅移除 A729 专用支持，CM591、有线和其他无线路径未改，也尚未单独上车验证。详细步骤和日志阶段见 [USB 蓝牙无线与开机发现](docs/ANDROID4-USB-BLUETOOTH.md)。
 
 已知限制：
 
@@ -58,7 +80,7 @@
 
 ## 构建
 
-需要 JDK 17、Android SDK 36 和 Android NDK r23c（`sdkmanager 'ndk;23.2.8568313'`）。
+需要 JDK 17、Gradle 8.13、Android SDK 36 和 Android NDK r23c（`sdkmanager 'ndk;23.2.8568313'`）；发布签名还需要本机保留的 OHiCar 发布密钥库和口令。
 JNI 用于应用内 lwIP 和 API 16～20 的 USB 网卡备用设置切换。安装包包含 `armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64` 原生库，
 不支持仅提供旧 `armeabi` 或 MIPS ABI 的设备。
 
@@ -66,15 +88,17 @@ JNI 用于应用内 lwIP 和 API 16～20 的 USB 网卡备用设置切换。安�
 ./gradlew check assembleDebug
 ```
 
-安装包在 `app/build/outputs/apk/debug/`。代码结构见 [架构说明](docs/ARCHITECTURE.md)。
+调试安装包在 `app/build/outputs/apk/debug/`。代码结构见 [架构说明](docs/ARCHITECTURE.md)。
 
 在 Windows PowerShell 中构建本机 OHiCar 发布包（应用 ID `io.github.gcbond.ohicar`）：
 
 ```powershell
-.\gradlew.bat :app:assembleRelease -Popenhc.api17Profile=ohicar
+.\gradlew.bat :app:packageRelease -Popenhc.api17Profile=ohicar
 ```
 
-发布构建输出在 `app/build/outputs/apk/release/`。用 `OPENHC_SIGNING` 指向本机签名配置，Android 4.x 安装需要 APK 的 v1 签名；覆盖已有 OHiCar 必须使用原签名。连接身份及签名材料只在本机配置，含正式身份的安装包不随源码发布。
+发布构建输出在 `app/build/outputs/apk/release/`。没有配置 `OPENHC_SIGNING` 时输出未签名包，需要用本机发布密钥再签名；Android 4.x 安装要求 APK 带 v1 签名，覆盖已有 OHiCar 必须沿用原签名。
+
+需要与已装 OHiCar 并行安装的 `songdm17` 变体用 `-Popenhc.api17Profile=songdm17` 构建：包名 `io.github.gcbond.openhc.songdm17`，应用名 `OpenHC`，不能覆盖升级 OHiCar。连接身份及签名材料只在本机配置，含正式身份的安装包不随源码发布。完整的发布构建、签名、校验和共存安装步骤见 [本地构建与签名](docs/LOCAL-BUILD-AND-SIGNING.md)。
 
 要连得上手机，还需要一份连接参数文件 `openhc-identity.json`（不随源码发布，格式见 [示例](docs/identity.example.json)）：
 把它单独放进一个目录，在 `local.properties` 里写 `openhc.identity.dir=<目录>`（或设环境变量 `OPENHC_IDENTITY_DIR`），构建时会打进安装包。

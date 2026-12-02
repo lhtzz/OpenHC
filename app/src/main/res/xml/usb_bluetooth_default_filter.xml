@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- 0BDA:A729，老系统使用十进制 VID/PID。不用通配 HCI 过滤器接管其它 USB 设备。 -->
-    <usb-device vendor-id="3034" product-id="42793" />
-</resources>

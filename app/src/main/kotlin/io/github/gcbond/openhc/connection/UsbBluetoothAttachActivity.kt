@@ -15,9 +15,8 @@ import io.github.gcbond.openhc.startup.UsbBootDiscoveryPolicy
 
 /** 独立于有线插线就连；开关只控制系统是否可把这款棒交给本应用。 */
 internal object UsbBluetoothDefaultApp {
-    /** 两个独立的系统入口，不将旧 A729 开关自动扩展到其它型号。ID 与各自的 XML 过滤器一致。 */
+    /** 只保留 CM591；ID 与 XML 过滤器一致，开关只控制系统是否可把这只棒交给本应用。 */
     enum class Target(private val vendor: Int, private val product: Int, val activity: Class<out Activity>) {
-        A729(0x0bda, 0xa729, UsbBluetoothAttachActivity::class.java),
         CM591(0x10d7, 0xb012, Cm591UsbBluetoothAttachActivity::class.java);
 
         fun matches(vendorId: Int, productId: Int): Boolean = vendorId == vendor && productId == product
@@ -45,8 +44,8 @@ internal object UsbBluetoothDefaultApp {
 }
 
 /** 系统若已在接入时授予权限，后续手动开始无线连接会用 UsbManager.hasPermission 复查。 */
-open class UsbBluetoothAttachActivity : Activity() {
-    protected open fun matches(device: UsbDevice): Boolean = UsbBluetoothDefaultApp.Target.A729.matches(device)
+abstract class UsbBluetoothAttachActivity : Activity() {
+    protected abstract fun matches(device: UsbDevice): Boolean
 
     /** USB 已存在且由系统授予权限之后的提示，不在这个入口请求权限或打开设备。 */
     protected open fun onExistingGrant() = Unit

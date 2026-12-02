@@ -552,35 +552,17 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
         return inner.apply { setPadding(0, context.dp(8f), 0, context.dp(8f)) }
     }
 
-    /** 一个设置入口；每个型号仍用独立的精确 USB 过滤器和系统默认选择。 */
+    /** CM591 的系统默认 USB 授权入口；开关只控制系统是否可把这只棒交给本应用。 */
     private fun usbBluetoothDefaultRow(rebuild: () -> Unit): View {
-        val targets = listOf(UsbBluetoothDefaultApp.Target.CM591, UsbBluetoothDefaultApp.Target.A729)
-        val previous = targets.map { UsbBluetoothDefaultApp.isEnabled(context, it) }
-        val enabled = targets.filterIndexed { index, _ -> previous[index] }.joinToString("、") { it.name }
-        val summary = if (enabled.isEmpty()) context.getString(R.string.settings_usb_bt_default_none)
-            else context.getString(R.string.settings_usb_bt_default_enabled, enabled)
+        val target = UsbBluetoothDefaultApp.Target.CM591
         val title = context.getString(R.string.settings_usb_bt_default)
         val hint = context.getString(R.string.settings_usb_bt_default_hint, context.getString(R.string.app_name))
-        return settingsRow(context, title, "$summary\n$hint", actionButton(context, context.getString(R.string.settings_usb_bt_default_manage)) {
-            val selected = previous.toBooleanArray()
-            AlertDialog.Builder(menu.platformContext)
-                .setTitle(title)
-                .setMultiChoiceItems(targets.map { it.name }.toTypedArray(), selected) { _, which, checked ->
-                    selected[which] = checked
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok) { _, _ ->
-                    var failed = false
-                    targets.forEachIndexed { index, target ->
-                        if (previous[index] != selected[index] && !UsbBluetoothDefaultApp.setEnabled(context, target, selected[index])) {
-                            failed = true
-                        }
-                    }
-                    if (failed) Toast.makeText(context, R.string.settings_usb_bt_default_failed, Toast.LENGTH_SHORT).show()
-                    rebuild()
-                }
-                .show()
-        })
+        return switchRow(context, title, hint, UsbBluetoothDefaultApp.isEnabled(context, target)) { value ->
+            if (!UsbBluetoothDefaultApp.setEnabled(context, target, value)) {
+                Toast.makeText(context, R.string.settings_usb_bt_default_failed, Toast.LENGTH_SHORT).show()
+            }
+            rebuild()
+        }
     }
 
     /** 车机蓝牙地址：显示当前值 + 来源；点开展开手动填写、保存、清除、自动读取。 */
@@ -767,6 +749,17 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
                 checked = wirelessPrefs.usbBootDiscovery,
             ) { value ->
                 wirelessPrefs.usbBootDiscovery = value
+                wireless?.onUsbDiscoverySettingsChanged()
+                rebuild()
+            }
+            val delays = WirelessPreferences.USB_BOOT_DELAY_CHOICES
+            rows += choiceRow(
+                title = context.getString(R.string.settings_usb_boot_delay),
+                options = delays.map { context.getString(R.string.settings_usb_boot_delay_value, it) },
+                selected = delays.indexOf(wirelessPrefs.usbBootDelaySeconds).coerceAtLeast(0),
+                description = context.getString(R.string.settings_usb_boot_delay_hint),
+            ) { index ->
+                wirelessPrefs.usbBootDelaySeconds = delays[index]
                 wireless?.onUsbDiscoverySettingsChanged()
                 rebuild()
             }

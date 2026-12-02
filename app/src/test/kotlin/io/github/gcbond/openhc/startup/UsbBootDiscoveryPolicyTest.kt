@@ -100,12 +100,14 @@ class UsbBootDiscoveryPolicyTest {
 
     @Test
     fun coldDiscoveryUsesAnUptimeFloorNotAnExtraDelayOnEveryStartOrRetry() {
-        assertEquals(16_000L, UsbBootDiscoveryPolicy.coldBootDelayMs(16_000L, automaticDiscovery = true))
-        assertEquals(7_000L, UsbBootDiscoveryPolicy.coldBootDelayMs(25_000L, automaticDiscovery = true))
-        assertEquals(1L, UsbBootDiscoveryPolicy.coldBootDelayMs(31_999L, automaticDiscovery = true))
-        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(32_000L, automaticDiscovery = true))
-        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(3 * 60_000L, automaticDiscovery = true))
+        // 默认 10 秒；系统开机广播通常要 24～25 秒才送到，所以正常情况下不会额外等待。
+        assertEquals(4_000L, UsbBootDiscoveryPolicy.coldBootDelayMs(6_000L, automaticDiscovery = true))
+        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(10_000L, automaticDiscovery = true))
+        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(25_000L, automaticDiscovery = true))
         assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(4_000L, automaticDiscovery = false))
+        // 设置页选 32 秒（v40229 的旧固定值）时，仍按开机后的时间点等。
+        assertEquals(12_000L, UsbBootDiscoveryPolicy.coldBootDelayMs(20_000L, automaticDiscovery = true, settleUptimeMs = 32_000L))
+        assertEquals(0L, UsbBootDiscoveryPolicy.coldBootDelayMs(32_000L, automaticDiscovery = true, settleUptimeMs = 32_000L))
     }
 
     @Test

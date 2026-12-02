@@ -15,8 +15,12 @@ internal object UsbBootDiscoveryPolicy {
     const val USB_READY_WAIT_MS = 8_000L
     const val USB_RECHECK_MS = 500L
     const val DISCOVERY_WAIT_MS = 120_000L
-    // 实车收到 BOOT_COMPLETED 已是开机后 24～25 秒。先准备棒和前台服务，到这个时间才对手机公布。
-    const val BOOT_SETTLE_UPTIME_MS = 32_000L
+    /**
+     * 默认开机后 10 秒起才发发现广播；设置页可改（5～32 秒档位）。
+     * 早期版本固定 32 秒：实车收到 BOOT_COMPLETED 已是开机后 24～25 秒，再留约 7 秒缓冲避开冷启动高峰；
+     * 该值只是试验，未经过多轮实车验证，现在默认 10 秒。
+     */
+    const val DEFAULT_BOOT_SETTLE_UPTIME_MS = 10_000L
     private val retryDelaysMs = longArrayOf(3_000L, 6_000L)
 
     /** 一个自动发现周期内，限时两次。时间取从开机开始的单调时钟，不用校时会改变的墙钟。 */
@@ -40,8 +44,11 @@ internal object UsbBootDiscoveryPolicy {
     data class Retry(val number: Int, val total: Int, val delayMs: Long)
 
     /** 只延后 CM591 的自动入口；用单调开机时长，校时不会推迟，也不叠加到热启动或手动连接。 */
-    fun coldBootDelayMs(nowSinceBootMs: Long, automaticDiscovery: Boolean): Long =
-        if (automaticDiscovery) (BOOT_SETTLE_UPTIME_MS - nowSinceBootMs).coerceIn(0L, BOOT_SETTLE_UPTIME_MS) else 0L
+    fun coldBootDelayMs(
+        nowSinceBootMs: Long,
+        automaticDiscovery: Boolean,
+        settleUptimeMs: Long = DEFAULT_BOOT_SETTLE_UPTIME_MS,
+    ): Long = if (automaticDiscovery) (settleUptimeMs - nowSinceBootMs).coerceIn(0L, settleUptimeMs) else 0L
 
     /** 已进前台的缓冲/重试都能在后台自己继续，开机观察器不必一直握广播或提前让给有线。 */
     fun isBackgroundArmed(foreground: Boolean, radioReady: Boolean, coldBootPending: Boolean, retryPending: Boolean): Boolean =

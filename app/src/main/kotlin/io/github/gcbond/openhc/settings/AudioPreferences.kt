@@ -55,14 +55,14 @@ class AudioPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_LOW_LATENCY, true)
         set(value) = prefs.edit { putBoolean(KEY_LOW_LATENCY, value) }
 
-    /** 音乐（媒体那一路）放到车机的哪个声道：自动（默认）或 1～20 号，见 [AudioStreamChoice]。 */
+    /** 音乐（媒体那一路）放到车机的哪个声道：默认 6 号，也可改自动或 1～20 号，见 [AudioStreamChoice]。 */
     var mediaStream: Int
-        get() = AudioStreamChoice.normalize(prefs.getInt(KEY_MEDIA_STREAM, AudioStreamChoice.AUTO))
+        get() = AudioStreamChoice.normalize(prefs.getInt(KEY_MEDIA_STREAM, DEFAULT_MEDIA_STREAM))
         set(value) = prefs.edit { putInt(KEY_MEDIA_STREAM, AudioStreamChoice.normalize(value)) }
 
-    /** 导航播报那一路放到车机的哪个声道：自动（默认）或 1～20 号，见 [AudioStreamChoice]。 */
+    /** 导航播报那一路放到车机的哪个声道：默认 10 号，也可改自动或 1～20 号，见 [AudioStreamChoice]。 */
     var navigationStream: Int
-        get() = AudioStreamChoice.normalize(prefs.getInt(KEY_NAVIGATION_STREAM, AudioStreamChoice.AUTO))
+        get() = AudioStreamChoice.normalize(prefs.getInt(KEY_NAVIGATION_STREAM, DEFAULT_NAVIGATION_STREAM))
         set(value) = prefs.edit { putInt(KEY_NAVIGATION_STREAM, AudioStreamChoice.normalize(value)) }
 
     /** 车机麦克风交给手机（打电话、语音助手）。默认开；没有录音权限时照样不声明。 */
@@ -136,6 +136,10 @@ class AudioPreferences(context: Context) {
     )
 
     companion object {
+        /** 默认声道：导航 10 号、音乐 6 号（编号同 DiPlay 的老式流类型）。 */
+        const val DEFAULT_NAVIGATION_STREAM = 10
+        const val DEFAULT_MEDIA_STREAM = 6
+
         /** 设置页给的「声音延后」档位（毫秒），0 是最低。 */
         val DELAY_CHOICES = listOf(0, 50, 100, 150, 200, 300)
 

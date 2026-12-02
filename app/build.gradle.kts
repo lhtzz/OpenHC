@@ -21,9 +21,9 @@ val signingProperties: Properties? = (
 
 // OHiCar 本机发布、旧实测和公开预览各自沿用既有包名。
 val api17Profile = providers.gradleProperty("openhc.api17Profile").orElse("standard").get()
-require(api17Profile in setOf("standard", "ohicar", "local-test", "public-preview")) { "Unknown openhc.api17Profile: $api17Profile" }
+require(api17Profile in setOf("standard", "ohicar", "songdm17", "local-test", "public-preview")) { "Unknown openhc.api17Profile: $api17Profile" }
 val publicApi17Preview = api17Profile == "public-preview"
-val api17VersionCode = 40229
+val api17VersionCode = 40233
 val api17VersionName = "0.3.0-android4"
 
 // 连接参数（openhc-identity.json，格式见 docs/identity.example.json）：不进仓库，构建时从本机目录打进 assets。
@@ -55,6 +55,7 @@ android {
     defaultConfig {
         applicationId = when (api17Profile) {
             "ohicar" -> "io.github.gcbond.ohicar"
+            "songdm17" -> "io.github.gcbond.openhc.songdm17"
             "local-test" -> "io.github.gcbond.openhc.api17test"
             "public-preview" -> "io.github.gcbond.openhc.api17public"
             else -> "io.github.gcbond.openhc"
@@ -65,12 +66,14 @@ android {
         versionCode = api17VersionCode
         versionName = when (api17Profile) {
             "ohicar" -> "$api17VersionName-v$api17VersionCode"
+            "songdm17" -> "0.3.0-songdm17-v$api17VersionCode"
             "local-test" -> "$api17VersionName-api17-ng-test-v$api17VersionCode"
             "public-preview" -> "$api17VersionName-api17-public-preview-v$api17VersionCode"
             else -> api17VersionName
         }
         when (api17Profile) {
             "ohicar" -> resValue("string", "app_name", "OHiCar")
+            "songdm17" -> resValue("string", "app_name", "OpenHC")
             "local-test" -> resValue("string", "app_name", "OpenHC API17 Test")
             "public-preview" -> resValue("string", "app_name", "OpenHC API17 Preview")
         }

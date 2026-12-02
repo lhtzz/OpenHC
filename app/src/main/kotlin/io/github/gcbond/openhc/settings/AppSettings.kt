@@ -105,9 +105,9 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_USB_ATTACH_ACCEPTED, false)
         set(value) = prefs.edit { putBoolean(KEY_USB_ATTACH_ACCEPTED, value) }
 
-    /** 诊断文件的记录开关。保留旧日志；关闭后不写入新的连接和崩溃记录。 */
+    /** 诊断文件的记录开关（默认关）。保留旧日志；关闭后不写入新的连接和崩溃记录。 */
     internal var diagnosticLoggingEnabled: Boolean
-        get() = prefs.getBoolean(KEY_DIAGNOSTIC_LOG, true)
+        get() = prefs.getBoolean(KEY_DIAGNOSTIC_LOG, false)
         set(value) = prefs.edit { putBoolean(KEY_DIAGNOSTIC_LOG, value) }
 
     /** 未选择过时默认用 lwIP，保留用户保存的选择。下次有线会话生效。 */
@@ -116,16 +116,16 @@ class AppSettings internal constructor(private val prefs: SharedPreferences) {
         set(value) = prefs.edit { putBoolean(KEY_WIRED_LWIP, value) }
 
     /**
-     * 「全屏显示」：开时尝试隐藏系统栏，画面避开可检测到的系统栏；关时保留顶栏和底栏。
+     * 「全屏显示」（默认关）：关时保留顶栏和底栏；开时尝试隐藏系统栏，画面避开可检测到的系统栏。
      * 声明给手机的尺寸随设置变化，下次连接生效。
      */
     var fullScreen: Boolean
-        get() = prefs.getBoolean(KEY_FULL_SCREEN, true)
+        get() = prefs.getBoolean(KEY_FULL_SCREEN, false)
         set(value) = prefs.edit { putBoolean(KEY_FULL_SCREEN, value) }
 
-    /** 首页和设置页配色立即生效，老版本升级时保留深色。 */
+    /** 首页和设置页配色立即生效；默认浅色，用户可切到深色。 */
     var lightMenu: Boolean
-        get() = prefs.getBoolean(KEY_LIGHT_MENU, false)
+        get() = prefs.getBoolean(KEY_LIGHT_MENU, true)
         set(value) = prefs.edit { putBoolean(KEY_LIGHT_MENU, value) }
 
     /** 安卓 13 起的通知权限问过一次了（拒绝了也不再追问）。 */

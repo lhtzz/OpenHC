@@ -76,11 +76,8 @@
     <string name="wireless_notification_connecting">OpenHC 正在无线连接手机</string>
     <string name="settings_usb_bluetooth">使用 USB 蓝牙棒</string>
     <string name="settings_usb_bluetooth_hint">代替车机系统蓝牙。CM591 可在「启动」中开启自动发现；其它标准 HCI 棒仍需扫码。</string>
-    <string name="settings_usb_bt_default">蓝牙棒默认 USB 授权</string>
-    <string name="settings_usb_bt_default_manage">选择型号</string>
-    <string name="settings_usb_bt_default_none">未启用任何型号。</string>
-    <string name="settings_usb_bt_default_enabled">已启用系统处理入口：%1$s</string>
-    <string name="settings_usb_bt_default_hint">仅支持 CM591 和 A729。选好型号后重插蓝牙棒，在系统弹窗中选择始终用 %1$s 打开。</string>
+    <string name="settings_usb_bt_default">蓝牙棒默认 USB 授权（CM591）</string>
+    <string name="settings_usb_bt_default_hint">仅针对 CM591。开启后重插蓝牙棒，在系统弹窗中选择始终用 %1$s 打开。</string>
     <string name="settings_usb_bt_default_failed">未能更改蓝牙棒默认授权</string>
     <string name="wireless_address_used_usb">USB 蓝牙地址：%1$s</string>
     <string name="wireless_auto_hold_usb_manual">USB 蓝牙模式：可以手动扫码连接</string>

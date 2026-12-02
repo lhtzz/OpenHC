@@ -36,7 +36,7 @@ object DiagnosticLog {
     private val nameFormat = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
     private var file: File? = null
     private val lock = Any()
-    @Volatile internal var recordingEnabled: Boolean = true
+    @Volatile internal var recordingEnabled: Boolean = false
         private set
 
     /** 应用启动时调一次。拿不到私有目录就只往 logcat 写。 */

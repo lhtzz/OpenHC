@@ -38,6 +38,17 @@ class WirelessPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_USB_BOOT_DISCOVERY, false)
         set(value) = prefs.edit { putBoolean(KEY_USB_BOOT_DISCOVERY, value) }
 
+    /**
+     * CM591 开机自动发现：从系统开机算起，到第几秒才启用经典蓝牙监听和 BLE 发现广播。
+     * 默认 10 秒；早期版本固定 32 秒。只影响自动入口，不影响手动扫码。
+     */
+    var usbBootDelaySeconds: Int
+        get() = prefs.getInt(KEY_USB_BOOT_DELAY_SECONDS, DEFAULT_USB_BOOT_DELAY_SECONDS)
+            .takeIf { it in USB_BOOT_DELAY_CHOICES } ?: DEFAULT_USB_BOOT_DELAY_SECONDS
+        set(value) = prefs.edit {
+            putInt(KEY_USB_BOOT_DELAY_SECONDS, if (value in USB_BOOT_DELAY_CHOICES) value else DEFAULT_USB_BOOT_DELAY_SECONDS)
+        }
+
     val systemBluetoothAutoConnect: Boolean get() = connectOnBluetooth && !usbBluetooth
 
     /**
@@ -137,11 +148,16 @@ class WirelessPreferences(context: Context) {
         /** 设置页给的几个重新发布间隔（秒）。 */
         val REPUBLISH_CHOICES = intArrayOf(0, 30, 120, 600)
 
+        /** 设置页给的「开机广播延迟」档位（秒）；默认 10 秒，32 秒是 v40229 用过的旧值。 */
+        val USB_BOOT_DELAY_CHOICES = listOf(5, 10, 15, 20, 30, 32)
+        const val DEFAULT_USB_BOOT_DELAY_SECONDS = 10
+
         private const val FILE = "openhc-wireless"
         private const val KEY_WIRED_ONLY = "wired_only"
         private const val KEY_CONNECT_ON_BLUETOOTH = "connect_on_bluetooth"
         private const val KEY_USB_BLUETOOTH = "usb_bluetooth"
         private const val KEY_USB_BOOT_DISCOVERY = "usb_boot_discovery"
+        private const val KEY_USB_BOOT_DELAY_SECONDS = "usb_boot_delay_seconds"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
         private const val KEY_KNOWN_PHONES = "known_phones"
 

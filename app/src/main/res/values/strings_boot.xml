@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="settings_usb_boot_discovery">CM591 开机自动发现</string>
-    <string name="settings_usb_boot_discovery_hint">先扫码投屏一次，并为 CM591 设置默认 USB 授权。冷启动稍等系统稳定后自动发广播；手机可能要求点确认。</string>
+    <string name="settings_usb_boot_discovery_hint">先扫码投屏一次，并为 CM591 设置默认 USB 授权。冷启动按下面设置的「开机广播延迟」自动发广播；手机可能要求点确认。</string>
+    <string name="settings_usb_boot_delay">开机广播延迟</string>
+    <string name="settings_usb_boot_delay_value">%1$d 秒</string>
+    <string name="settings_usb_boot_delay_hint">从系统开机算起，到第几秒才启用经典蓝牙监听和 BLE 发现广播。系统开机广播通常要 24～25 秒才送到，设得比它小等同于广播一到就开始；只影响 CM591 自动发现。</string>
 
     <!-- 设置页：开机自动打开 -->
     <string name="settings_boot_title">启动</string>

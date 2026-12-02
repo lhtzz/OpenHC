@@ -46,15 +46,15 @@ class WiredIdentityPreferencesTest {
     }
 
     @Test
-    fun diagnosticLoggingDefaultsToOnAndCanBeTurnedOffAcrossRestart() {
+    fun diagnosticLoggingDefaultsToOffAndCanBeTurnedOnAcrossRestart() {
         val file = PreferenceFile()
         val settings = AppSettings(file.open())
-        assertTrue(settings.diagnosticLoggingEnabled)
-        settings.diagnosticLoggingEnabled = false
+        assertFalse(settings.diagnosticLoggingEnabled)
+        settings.diagnosticLoggingEnabled = true
         val restarted = AppSettings(file.open())
-        assertFalse(restarted.diagnosticLoggingEnabled)
-        restarted.diagnosticLoggingEnabled = true
-        assertTrue(AppSettings(file.open()).diagnosticLoggingEnabled)
+        assertTrue(restarted.diagnosticLoggingEnabled)
+        restarted.diagnosticLoggingEnabled = false
+        assertFalse(AppSettings(file.open()).diagnosticLoggingEnabled)
     }
 
     @Test
@@ -117,22 +117,22 @@ class WiredIdentityPreferencesTest {
     }
 
     @Test
-    fun menuThemeDefaultsToDarkAndPersistsWithoutChangingWiredSettings() {
+    fun menuThemeDefaultsToLightAndPersistsWithoutChangingWiredSettings() {
         val file = PreferenceFile()
         val settings = AppSettings(file.open()).apply {
             manualBluetoothAddress = manual
-            fullScreen = false
             wiredLwipEnabled = false
         }
-        assertFalse(settings.lightMenu)
-        settings.lightMenu = true
+        assertTrue(settings.lightMenu)
+        assertFalse(settings.fullScreen)
+        settings.lightMenu = false
         val restarted = AppSettings(file.open())
-        assertTrue(restarted.lightMenu)
+        assertFalse(restarted.lightMenu)
         assertEquals(manual, restarted.manualBluetoothAddress)
         assertFalse(restarted.fullScreen)
         assertFalse(restarted.wiredLwipEnabled)
-        restarted.lightMenu = false
-        assertFalse(AppSettings(file.open()).lightMenu)
+        restarted.lightMenu = true
+        assertTrue(AppSettings(file.open()).lightMenu)
     }
 
     /** 模拟写盘失败时先更新内存的 SharedPreferences 语义。每次 open 从磁盘副本重新读取。 */

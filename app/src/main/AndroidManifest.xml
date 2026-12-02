@@ -137,7 +137,7 @@
 
         <activity-alias
             android:name=".UsbAttachAlias"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="true"
             android:targetActivity=".connection.PhoneUsbAttachActivity">
             <intent-filter>
@@ -148,25 +148,7 @@
                 android:resource="@xml/usb_device_filter" />
         </activity-alias>
 
-        <!-- 用户自选：仅匹配已实测识别的蓝牙棒，不用有线入口，也不启动无线连接。 -->
-        <activity
-            android:name=".connection.UsbBluetoothAttachActivity"
-            android:enabled="false"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.NoDisplay">
-            <intent-filter>
-                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-            <meta-data
-                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
-                android:resource="@xml/usb_bluetooth_default_filter" />
-        </activity>
-
-        <!-- CM591 独立开关，避免原 A729 授权设置意外接管一款新设备。 -->
+        <!-- 用户自选：仅匹配已实测识别的 CM591，不用有线入口，也不启动无线连接。 -->
         <activity
             android:name=".connection.Cm591UsbBluetoothAttachActivity"
             android:enabled="false"

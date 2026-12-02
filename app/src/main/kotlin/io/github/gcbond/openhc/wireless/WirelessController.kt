@@ -783,11 +783,12 @@ class WirelessController(
                 return
             }
         }
-        val remaining = UsbBootDiscoveryPolicy.coldBootDelayMs(now, automatic)
+        val settleSeconds = wirelessPrefs.usbBootDelaySeconds
+        val remaining = UsbBootDiscoveryPolicy.coldBootDelayMs(now, automatic, settleSeconds * 1000L)
         if (remaining > 0) {
             val task = Runnable { post { startRunnerWhenReady(current) } }
             current.coldBootStart = task
-            DiagnosticLog.log(TAG, "[${current.id}] CM591 冷启动缓冲：已开机 ${now}ms，再等 ${remaining}ms 开始经典蓝牙监听和 BLE 发现")
+            DiagnosticLog.log(TAG, "[${current.id}] CM591 冷启动缓冲：已开机 ${now}ms，再等 ${remaining}ms（设定开机后 ${settleSeconds} 秒广播）开始经典蓝牙监听和 BLE 发现")
             handler.postDelayed(task, remaining)
             return
         }
