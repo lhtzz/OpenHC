@@ -2,7 +2,7 @@
 
 **开源的 HiCar 车机端。** 装在安卓车机上，华为手机用数据线或无线投屏到车机屏幕。本分支 `OpenHC-byd-songdm-2017` 面向比亚迪宋 DM 2017 的 Android 4.2.2 车机，代码基线为 OpenHC `0.3.0-android4`，当前源码版本为 `0.3.0-songdm17-v40234`（最近一次实车验证版本为 `v40234`）。
 
-[更新记录](CHANGELOG.md) · [有线免 VPN](docs/ANDROID4-NOVPN.md) · [USB 蓝牙无线与开机发现](docs/ANDROID4-USB-BLUETOOTH.md) · [本地构建与签名](docs/LOCAL-BUILD-AND-SIGNING.md) · [从源码构建](#构建)
+[更新记录](CHANGELOG.md) · [有线免 VPN](docs/ANDROID4-NOVPN.md) · [USB 蓝牙无线与开机发现](docs/ANDROID4-USB-BLUETOOTH.md) · [本地构建与签名](docs/LOCAL-BUILD-AND-SIGNING.md) · [第三方声明](docs/THIRD_PARTY_NOTICES.md) · [借鉴与来源](#借鉴与来源) · [从源码构建](#构建)
 
 最低安装要求为 Android 4.1（API 16），不代表其它车机都能正常连接。按本分支指引构建 OHiCar；[上游 OpenHC 安装包](https://github.com/GGBondLab/OpenHC/releases/latest)不是本分支的车机适配包。
 
@@ -34,7 +34,7 @@
 
 装在**车机**上，不是手机上。需要车机允许安装 APK，不需要 root、ADB、系统签名或车机预装 HiCar，也不需要注册账号。
 
-- **有线**：车机需能访问手机切换后的 USB 网卡，手机需关闭「USB 调试」。默认用应用内 lwIP；若此前保存了 VPN 模式，可在「设置 → 连接方式 → 有线免 VPN」切换，下次连接生效。
+- **有线**：车机需能访问手机切换后的 USB 网卡，手机需关闭「USB 调试」。默认用应用内 lwIP（[来源与许可](#借鉴与来源)）；若此前保存了 VPN 模式，可在「设置 → 连接方式 → 有线免 VPN」切换，下次连接生效。
 - **无线**：有可用的系统经典蓝牙时可走系统蓝牙；只有原车蓝牙音乐、电话功能不代表第三方应用能访问它。也可用 CM591（`10D7:B012`）代替系统蓝牙；其它标准 USB HCI 设备仅尝试手动扫码，需逐款验证。需要主机加载厂商固件的型号（如 Realtek RTL8761 系列的 `0BDA:A729`）已移除专用支持。
 - **热点**：蓝牙用于发现、认证和网络协商，手机最终加入车机 Wi‑Fi 热点传输投屏。旧车机无法稳定创建应用热点时，可改用已验证的车机自带热点。
 - **手机**：需要支持 HiCar。本分支有华为 Mate 70 Pro+ 的实车记录，不保证其它手机或系统版本可用。
@@ -110,12 +110,22 @@ JNI 用于应用内 lwIP 和 API 16～20 的 USB 网卡备用设置切换。安�
 
 欢迎提 Issue 和 Pull Request。
 
-## 致谢
+## 借鉴与来源
 
-- **[DiPlay](https://github.com/shihabal3amri/DiPlay)**（作者 [shihabal3amri](https://github.com/shihabal3amri)）：安卓车机上的开源 CarPlay 接收端。
-  OpenHC 的很多思路和做法参考了它。感谢作者的开源分享。
-- **OpenHarmony security_device_auth**：配对认证部分的代码移植自它（Apache-2.0）。
-  用到的其他第三方组件和许可见 [第三方声明](docs/THIRD_PARTY_NOTICES.md)。
+本分支的投屏、蓝牙、网络和构建大量借鉴或移植了下面这些项目；完整组件、版本和许可证原文见 [第三方声明](docs/THIRD_PARTY_NOTICES.md)。
+
+| 项目 | 用途 / 借鉴内容 | 许可 |
+|---|---|---|
+| [OpenHC](https://github.com/GGBondLab/OpenHC) | 基础工程与 HiCar 协议、音频、投屏实现；本分支在其上做安卓 4.x / API 17 适配 | GPL-3.0 |
+| [DiPlay-API17](https://github.com/hange3514/DiPlay-API17) | USB 蓝牙 HCI / L2CAP / RFCOMM / SDP 栈的移植来源；**有线免 VPN** 的「应用内 lwIP 直接处理 USB 网卡、不建系统 VPN」思路也来自它（它走 CarPlay IPv6，本分支改按 HiCar IPv4 适配） | GPL-3.0 |
+| [DiPlay-Legacy-Nissan](https://github.com/mp1314/DiPlay-Legacy-Nissan) | DiPlay-API17 的 USB 蓝牙栈原始来源 | GPL-3.0 |
+| [DiPlay](https://github.com/shihabal3amri/DiPlay) | 安卓车机开源 CarPlay 接收端，本分支的很多思路参考它 | GPL-3.0 |
+| [lwIP](https://savannah.nongnu.org/projects/lwip/) | **有线免 VPN** 的应用内 IPv4 / TCP / UDP；采用 `STABLE-2_2_1_RELEASE`，源码在 `platform/src/main/jni/thirdparty/lwip`（附 `COPYING` 与 `OPENHC-SOURCE.md`） | BSD-3-Clause |
+| [OpenHarmony security_device_auth](https://gitee.com/openharmony/security_device_auth) | 配对认证（HiChain），已改写为 Kotlin；文件头保留原版权与许可声明 | Apache-2.0 |
+| [ZXing](https://github.com/zxing/zxing) | 无线连接页的配对二维码（`com.google.zxing:core` 3.4.1） | Apache-2.0 |
+| [Bouncy Castle](https://www.bouncycastle.org/) | X25519 / Ed25519（只用轻量级 API） | Bouncy Castle 许可（MIT 风格） |
+
+移植或改写代码的文件头都保留了原版权与许可声明并注明改动；新增依赖时请同步更新 [第三方声明](docs/THIRD_PARTY_NOTICES.md)。
 
 ## 声明
 

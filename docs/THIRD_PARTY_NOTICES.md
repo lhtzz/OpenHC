@@ -1,5 +1,7 @@
 # 第三方声明
 
+本分支基于 [GGBondLab/OpenHC](https://github.com/GGBondLab/OpenHC)（GPL-3.0）的安卓 4.x / API 17 适配分支，并移植或借鉴了 DiPlay 系列、lwIP 等项目的代码与思路；用途和许可见下表及 [README 借鉴与来源](../README.md#借鉴与来源)。
+
 ## 打包进应用的依赖
 
 | 组件 | 作者 | 许可 |

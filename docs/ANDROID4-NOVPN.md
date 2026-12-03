@@ -6,7 +6,7 @@ lwIP 在应用内处理有线 IPv4、TCP 和 UDP。系统仍负责授予 USB 设
 
 ## 实现
 
-- lwIP 采用 `STABLE-2_2_1_RELEASE`（`77dcd25a72509eb83f72b033d219b1d40cd8eb95`），通过 `NO_SYS=1` 的 raw API 处理本地 USB 网段内的 IPv4。
+- lwIP 采用 [上游 lwIP](https://savannah.nongnu.org/projects/lwip/) 的 `STABLE-2_2_1_RELEASE`（`77dcd25a72509eb83f72b033d219b1d40cd8eb95`），通过 `NO_SYS=1` 的 raw API 处理本地 USB 网段内的 IPv4；源码与许可证见 `platform/src/main/jni/thirdparty/lwip/`（BSD-3-Clause）。
 - `LwipIpv4Tunnel` 提供 `NcmDataPath` 的数据包接口和 `SocketRunner` 的套接字接口。两个有线方式共用 USB NCM、ARP 和 HiCar 会话。无线、系统 VPN 和桌面工具使用 `java.net` 后端。
 - 先启动应用内 IPv4 接口和控制监听，再发送 `carInfo`。会话结束后释放套接字和 IPv4 接口。旧车机的 32 位原生库按 4 KiB ELF 布局构建。
 
