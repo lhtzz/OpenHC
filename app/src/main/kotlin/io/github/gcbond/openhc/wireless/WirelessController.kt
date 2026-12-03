@@ -101,8 +101,9 @@ import kotlin.concurrent.thread
  * 已不再自动进入，相关代码待删。
  *
  * WiFi（规则在 [WirelessNetworkPlan]）：由 [LocalHotspotOwner] 开热点，或使用已配置的车机自带热点。
- * 有连接在进行时就先把热点开好留着（车机主动回连要等车机连上手机的蓝牙控制通道之后才开，手机不在时不碰车机 WiFi），
- * 手机认证通过后直接用；连接结束就关（[syncHotspotStandby]），这期间车机自己的 WiFi 会被热点顶掉。
+ * 有连接在进行时就先把热点开好留着（车机主动回连要等车机连上手机的蓝牙控制通道之后才开，手机不在时不碰车机 WiFi；
+ * CM591 开机发现则在 BLE 广播发出后同步预热，手机确认后直接加入）。手机认证通过后直接用；连接结束就关
+ * （[syncHotspotStandby]），这期间车机自己的 WiFi 会被热点顶掉。
  * 「退出后恢复车机 WiFi」开着时，热点关掉后由 [wifiRestore] 把车机 WiFi 开回来（安卓 10 起改为提示车主）。
  *
  * 另一个设置：「只用数据线连接」开着时完全不做无线（不拨手机、开始不了，手机还没连上的扫码等待立刻停）。
@@ -1279,6 +1280,9 @@ class WirelessController(
         @Volatile var phoneOnWifi = false
         @Volatile var appHotspotRequested = false
 
+        /** CM591 发现广播已发出：同步预热热点，手机确认后直接加入，不再等认证通过才开。 */
+        @Volatile var discoveryAdvertising = false
+
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
 
@@ -1488,7 +1492,9 @@ class WirelessController(
                 if (current !== attempt || current.tearingDown || current.phoneArrival.phoneConnected) return@post
                 if (problem == null) {
                     val now = SystemClock.elapsedRealtime()
-                    DiagnosticLog.log(TAG, "[${current.id}] CM591 已确认启动 BLE 发现广播（开机后 ${now}ms，会话准备后 ${now - current.startedAt}ms）；等经典蓝牙回连")
+                    // 广播一发出就同步把热点开好：手机确认后通常直接连 WiFi，等认证通过再开容易赶不上。
+                    current.discoveryAdvertising = true
+                    DiagnosticLog.log(TAG, "[${current.id}] CM591 已确认启动 BLE 发现广播（开机后 ${now}ms，会话准备后 ${now - current.startedAt}ms）；同步预热热点，等经典蓝牙回连")
                     apply(WirelessSignal.Beacon(BeaconStatus.Advertising(publishes = 1)))
                 } else if (current.phoneArrival.tryYield()) {
                     apply(WirelessSignal.Beacon(BeaconStatus.Failed(problem)))
@@ -1757,16 +1763,21 @@ class WirelessController(
     }
 
     /**
-     * 按现在的情况开着或关掉留着的热点。有连接在进行就开着（车机主动回连要等连上手机的蓝牙控制通道）；连接结束
+     * 按现在的情况开着或关掉留着的热点。有连接在进行就开着；CM591 发现广播一发出也提前开好，
+     * 手机确认后直接加入，不用等认证通过（车机主动回连仍等连上手机的蓝牙控制通道）；连接结束
      * （或切到仅有线、有线接手）就关掉，「退出后恢复车机 WiFi」开着时复查车机 WiFi（下一次又开热点时作废）。
      */
     private fun syncHotspotStandby() {
         val current = attempt
         // 车机主动回连要等车机连上手机的蓝牙控制通道才开：手机不在旁边时不顶掉车机自己的 WiFi。
         // 用车机自带热点的连接不开本地热点：开本地热点会把车主开的热点挤掉。
-        val wanted = current != null && current.usb == null && current.carHotspot == null &&
-            (current.kind != Kind.RECONNECT || current.phoneArrival.phoneConnected) &&
-            !wirelessPrefs.wiredOnly && !wiredActive()
+        // CM591 开机发现在广播发出后就预热（discoveryAdvertising），缩短手机确认后的等待。
+        val wanted = current != null && current.carHotspot == null && !wirelessPrefs.wiredOnly && !wiredActive() &&
+            when (current.kind) {
+                Kind.USB_BOOT -> current.discoveryAdvertising
+                else -> current.usb == null &&
+                    (current.kind != Kind.RECONNECT || current.phoneArrival.phoneConnected)
+            }
         if (wanted == hotspotStandby) return
         hotspotStandby = wanted
         if (wanted) {

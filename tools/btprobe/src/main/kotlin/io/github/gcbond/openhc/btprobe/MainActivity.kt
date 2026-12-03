@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.btprobe
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -101,7 +102,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun copyResults() {
-        val clipboard = getSystemService(ClipboardManager::class.java)
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (clipboard == null) {
             toast("拿不到剪贴板")
             return

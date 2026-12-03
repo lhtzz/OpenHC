@@ -87,7 +87,6 @@ class ProjectionDemoActivity : Activity() {
         projection = ProjectionView(this).apply {
             this.onInput = { input -> onInput(input) }
             fullScreen = true
-            immersive = true
         }
         root.addView(projection, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         projection.attachDecoder(decoder)
@@ -146,6 +145,8 @@ class ProjectionDemoActivity : Activity() {
         })
 
         setContentView(root)
+        // 新画布用 setPresenting 接管触摸、常亮和系统栏；旧版这里是 immersive = true。
+        projection.setPresenting(true)
         renderRefresh()
         renderTouch()
         renderResync()
