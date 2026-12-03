@@ -51,7 +51,7 @@ try {
     --min-sdk-version 16 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false `
     --ks 'D:\path\.private\ohicar-release.p12' --ks-type PKCS12 --ks-key-alias ohicar-release `
     --ks-pass env:OHICAR_RELEASE_KEYPASS --key-pass env:OHICAR_RELEASE_KEYPASS `
-    --out OHiCar-v40233.apk app\build\outputs\apk\release\app-release-unsigned.apk
+    --out OHiCar-v40234.apk app\build\outputs\apk\release\app-release-unsigned.apk
 } finally {
   Remove-Item Env:OHICAR_RELEASE_KEYPASS -ErrorAction SilentlyContinue
   [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr); $pass.Dispose()
@@ -64,7 +64,7 @@ try {
 
 ```powershell
 $bt = "$env:ANDROID_HOME\build-tools\35.0.0"
-$apk = '.\OHiCar-v40233.apk'
+$apk = '.\OHiCar-v40234.apk'
 & "$env:JAVA_HOME\bin\java.exe" -jar "$bt\lib\apksigner.jar" verify --min-sdk-version 16 --max-sdk-version 17 --verbose --print-certs $apk
 & "$bt\aapt.exe" dump badging $apk
 & "$bt\zipalign.exe" -c 4 $apk
