@@ -63,7 +63,9 @@ interface LocalHotspotHandle {
  *   （[LocalHotspotRules.estimateFrequency]，按系统配置里的频段，默认 2.4 GHz 第 6 信道）。
  * - **BSSID**：系统配置里一般没有；热点网卡的硬件地址在安卓 10 及以前读得到，安卓 11 起对高 targetSdk 的应用多半给不出，
  *   这时用占位值。
- * - 单射频的车机开热点时自己连着的 WiFi 会断开（系统行为）。每次申请前记下车机 WiFi 开没开（[stationWasOnBeforeHotspot]），
+ * - 单射频的车机开热点时自己连着的 WiFi 会断开（系统行为）。旧接口（安卓 8.0 以下）申请前会主动关闭车机 WiFi，
+ *   避免 WiFi 客户端开着时热点拿不到 IPv4；结束后即使「退出后恢复车机 WiFi」没开也会打开（[stationDisabledByApp]）。
+ *   每次申请前记下车机 WiFi 开没开（[stationWasOnBeforeHotspot]），
  *   给「退出后恢复车机 WiFi」用。
  *
  * 系统的要求：安卓 8～12 要精确位置权限、系统定位开关打开；安卓 13 起要「附近的 WiFi 设备」权限；应用要在前台。
@@ -143,6 +145,10 @@ class LocalHotspotOwner private constructor(context: Context) {
     @Volatile
     private var stationNote = false
 
+    /** 旧接口开热点前，本应用主动关掉了车机 WiFi：结束后要把它打开（即使「退出后恢复车机 WiFi」没开）。 */
+    @Volatile
+    private var stationOffByApp = false
+
     @Volatile
     private var busyNow = false
 
@@ -154,7 +160,11 @@ class LocalHotspotOwner private constructor(context: Context) {
 
     fun clearStationNote() {
         stationNote = false
+        stationOffByApp = false
     }
+
+    /** 车机 WiFi 是不是本应用为了开旧接口热点而关掉的；连接结束后必须恢复。 */
+    val stationDisabledByApp: Boolean get() = stationOffByApp
 
     /** 有连接在用（或在等）热点，或者有申请还没回话。 */
     val busy: Boolean get() = busyNow
@@ -491,10 +501,13 @@ class LocalHotspotOwner private constructor(context: Context) {
             return rejected("原应用热点没有确认关闭（系统 AP 状态=$apBefore），不重复开")
         }
         legacyOpenedFromDisabled = apBefore == WIFI_AP_STATE_DISABLED
+        // 单射频老车机上，WiFi 客户端还开着时系统常报告 AP 已开启，但网卡一直拿不到 IPv4。
+        // 旧接口路径（安卓 8.0 以下）先主动关掉车机 WiFi，结束后由 WifiRestorer 恢复。
+        val stationStillOn = if (stationOn) !disableStationWifiForLegacyAp() else false
         val bootTime = if (Build.VERSION.SDK_INT in 16..17) "；开机后 ${now()}ms" else ""
         note(
             "向系统申请热点（安卓 ${Build.VERSION.RELEASE} 的旧接口，普通个人热点；" +
-                "车机 WiFi ${if (stationOn) "开着，当前连接 ${stationFrequency()} MHz" else "关着"}$bootTime）",
+                "车机 WiFi ${if (stationStillOn) "开着，当前连接 ${stationFrequency()} MHz" else "关着"}$bootTime）",
         )
         val config = try {
             recovery ?: LegacyHotspot.configuration()
@@ -523,6 +536,35 @@ class LocalHotspotOwner private constructor(context: Context) {
         legacyPoll()
     }
 
+    /**
+     * 旧接口开热点前先关车机 WiFi：单射频车机上 WiFi 客户端开着时，系统可能报告热点已开启但网卡拿不到 IPv4。
+     * 只在这个旧接口路径做，最多等 [STATION_OFF_WAIT_MS]；返回是否确认关掉了。关掉后由 WifiRestorer 恢复。
+     */
+    private fun disableStationWifiForLegacyAp(): Boolean {
+        val manager = wifi ?: return false
+        if (!stationEnabled()) return true
+        note("开热点前先关闭车机 WiFi：旧系统上车机 WiFi 开着时热点常拿不到网卡 IPv4")
+        try {
+            manager.setWifiEnabled(false)
+        } catch (e: RuntimeException) {
+            note("关车机 WiFi 出错：${e.javaClass.simpleName}；继续开热点")
+            return false
+        }
+        val deadline = now() + STATION_OFF_WAIT_MS
+        while (stationEnabled() && now() < deadline) {
+            try {
+                Thread.sleep(STATION_POLL_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        val off = !stationEnabled()
+        stationOffByApp = off
+        if (off) note("车机 WiFi 已关闭，接着开热点") else note("车机 WiFi 还没关掉（系统拒绝或很慢），继续开热点")
+        return off
+    }
+
     /** 轮询旧接口的热点状态；开好了就按新接口的路子读配置、等网卡地址。 */
     private fun legacyPoll() {
         val manager = wifi ?: return rejected("拿不到系统的 WiFi 服务")
@@ -549,7 +591,7 @@ class LocalHotspotOwner private constructor(context: Context) {
     /** 单射频老车机可能拒绝在 Wi-Fi 客户端仍开启时开热点；失败时提示，不擅自断开用户网络。 */
     private fun rejectedLegacyStart(message: String) {
         val hint = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP && stationEnabled()) {
-            "。可先在车机设置里关闭用来连接路由器的 Wi-Fi（不是手动开热点），再试无线连接"
+            "。可先在车机设置里关闭用来连接路由器的 Wi-Fi（不是手动开热点），再试无线连接；应用已尝试自动关闭车机 WiFi，但没关掉"
         } else {
             ""
         }
@@ -840,6 +882,10 @@ class LocalHotspotOwner private constructor(context: Context) {
 
         /** 预热热点开好后等网卡 IPv4 的上限：等到就发广播，等不到就先继续（认证后还会再处理）。 */
         private const val WARM_ADDRESS_WATCH_MS = 15_000L
+
+        /** 旧接口开热点前关车机 WiFi：查状态的间隔和最多等多久。 */
+        private const val STATION_POLL_MS = 100L
+        private const val STATION_OFF_WAIT_MS = 2_500L
 
         /** 旧接口（安卓 8.0 以下）开热点：多久查一次状态、最多等多久。 */
         private const val LEGACY_POLL_MS = 250L

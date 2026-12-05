@@ -32,7 +32,8 @@ enum class WifiRestoreAction {
  * 「退出后恢复车机 WiFi」的判定。纯逻辑，不引用安卓类，由 JVM 单元测试覆盖。
  *
  * 一次无线连接结束（用户停止、或连接自己断了）、热点关掉以后，在 [CHECK_DELAYS_MILLIS] 这几个时刻复查车机 WiFi：
- * - 开关关着、或者开热点时车机 WiFi 本来就是关的（不是被我们顶掉的）：不管；
+ * - 开关关着、或者开热点时车机 WiFi 本来就是关的（不是被我们顶掉的）：不管；但旧接口开热点前应用主动关掉的
+ *   WiFi（[LocalHotspotOwner.stationDisabledByApp]）不受开关限制，一定恢复；
  * - 又有连接在用热点（例如马上开始了下一次连接）：这次不管，记号留着，等那次连接结束再说；
  * - WiFi 已经回来了（系统自己开回来的）：不管；
  * - 安卓 9 及以下：用户点了停止就马上打开，连接自己结束的等到最后一次复查还没回来再打开
@@ -79,7 +80,8 @@ object WifiRestorePolicy {
 }
 
 /**
- * 「退出后恢复车机 WiFi」的执行（规则见 [WifiRestorePolicy]）。无线连接结束时 [onConnectionOver] 排几次复查；
+ * 「退出后恢复车机 WiFi」的执行（规则见 [WifiRestorePolicy]）。旧接口开热点前应用主动关闭的车机 WiFi
+ * 不受这个开关限制，连接结束后一定会恢复。无线连接结束时 [onConnectionOver] 排几次复查；
  * 又要开热点时（[onHotspotRequested]）取消复查、收起提示。要车主自己打开 WiFi 时 [needsUser] 为 true，
  * 无线连接页据此显示一张卡片；车机 WiFi 打开后自动收起。
  *
@@ -119,7 +121,8 @@ internal class WifiRestorer(
         // 本进程没开过热点就什么都不用做（也不必为此起热点那边的线程）。
         val hotspots = LocalHotspotOwner.existing() ?: return
         if (!hotspots.stationWasOnBeforeHotspot) return
-        if (!settingEnabled()) {
+        // 旧接口开热点前应用主动关了车机 WiFi 的话，即使开关没开也要恢复：不能把车机 WiFi 永久留在关掉状态。
+        if (!settingEnabled() && !hotspots.stationDisabledByApp) {
             hotspots.clearStationNote()
             return
         }
@@ -151,7 +154,7 @@ internal class WifiRestorer(
         val wifiOn = wifiEnabled()
         val decision = WifiRestorePolicy.decide(
             WifiRestorePolicy.Input(
-                settingEnabled = settingEnabled(),
+                settingEnabled = settingEnabled() || hotspots.stationDisabledByApp,
                 wifiTakenDown = hotspots.stationWasOnBeforeHotspot,
                 hotspotBusy = hotspots.busy,
                 wifiEnabledNow = wifiOn,
