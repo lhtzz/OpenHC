@@ -148,9 +148,13 @@ class HotspotRequestMachine(
         }
     }
 
-    /** 旧系统 AP 已启动但没有 IPv4：只给同一个主人重开，沿用关闭到再次申请的最短间隔。 */
+    /**
+     * 旧系统 AP 已启动但没有 IPv4：只给同一个主人重开，沿用关闭到再次申请的最短间隔。
+     * 预热（held）的热点也可能没有 IPv4，所以这里不再排除 held：关掉重开时仍保持「留着」，
+     * 重开后连接可直接接手。
+     */
     internal fun restartOwned(id: Int, now: Long): List<HotspotEffect> {
-        if (owner != id || phase != Phase.ACTIVE || held) return emptyList()
+        if (owner != id || phase != Phase.ACTIVE) return emptyList()
         return release(now) + begin(id, now)
     }
 

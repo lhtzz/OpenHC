@@ -56,13 +56,20 @@ class LocalHotspotRulesTest {
     }
 
     @Test
-    fun heldApIsNotRestartedAndPppIpv4DoesNotCountAsHotspotReadiness() {
+    fun heldApIsRestartedWithoutLosingTheHoldAndPppIpv4DoesNotCountAsHotspotReadiness() {
         val m = HotspotRequestMachine()
         m.hold(1000)
         m.onStarted(2000)
         m.start(1, 2100)
-        assertTrue(m.restartOwned(1, 9000).isEmpty())
-        assertEquals(HotspotRequestMachine.Phase.ACTIVE, m.phase)
+        // 预热（held）的热点没有 IPv4 时也允许关掉重开，重开后仍保持「留着」。
+        val restart = m.restartOwned(1, 9000)
+        assertEquals(HotspotEffect.Release, restart.first())
+        assertEquals(HotspotRequestMachine.Phase.GAP, m.phase)
+        assertEquals(1, m.owner)
+        assertTrue(m.held)
+        assertEquals(9000L + gap, m.nextWakeAt)
+        assertEquals(HotspotEffect.Request, m.onTick(9000L + gap).first())
+        assertEquals(listOf(HotspotEffect.Started(1)), m.onStarted(16_000))
         val ppp = mapOf("ppp0" to setOf("10.1.1.8"), "eth0" to setOf("192.168.50.7"))
         assertFalse(LocalHotspotRules.hasPossibleHotspotIpv4(ppp, null))
         val withWifi = ppp + ("wlan0" to setOf("192.168.43.1"))

@@ -731,6 +731,11 @@ class WirelessController(
             preparing?.resumeWiredAfter ?: resumeWiredAfter, dial, carHotspot, usb?.session,
         )
         attempt = current
+        // CM591 开机发现：热点先开起来，等网卡 IPv4 就绪后再放 BLE 发现广播（见 startRunnerWhenReady）。
+        if (kind == Kind.USB_BOOT && current.carHotspot == null) {
+            current.hotspotWarmRequested = true
+            syncHotspotStandby()
+        }
         usbPreparation = null
         // 点「开始」顺带拨的也记进拨号规则：自动拨号不再叠着拨这台手机。
         (reconnect ?: dial)?.let { triggers.commitDial(it.address, SystemClock.elapsedRealtime()) }
@@ -794,6 +799,24 @@ class WirelessController(
             return
         }
         current.coldBootStart = null
+        if (automatic && current.carHotspot == null && !hotspotIpv4Ready() && !hotspotWarmFailed()) {
+            // 先把热点开好、等网卡 IPv4，再放 BLE 发现广播：手机确认后直接就有热点可连。
+            if (current.hotspotWaitDeadline == 0L) {
+                current.hotspotWaitDeadline = now + HOTSPOT_READY_WAIT_MS
+                DiagnosticLog.log(TAG, "[${current.id}] 先开热点：等网卡 IPv4 就绪再开始蓝牙发现和 BLE 广播（最多 ${HOTSPOT_READY_WAIT_MS / 1000} 秒）")
+            }
+            if (now < current.hotspotWaitDeadline) {
+                val task = Runnable { post { startRunnerWhenReady(current) } }
+                current.hotspotWaitTask = task
+                handler.postDelayed(task, HOTSPOT_READY_POLL_MS)
+                return
+            }
+            DiagnosticLog.log(TAG, "[${current.id}] 热点 IPv4 还没就绪，先开始蓝牙发现；认证后仍会按原逻辑开热点")
+        } else if (automatic && current.hotspotWaitDeadline != 0L) {
+            val why = if (hotspotIpv4Ready()) "热点 IPv4 已就绪" else "热点没开成或等不到 IPv4"
+            DiagnosticLog.log(TAG, "[${current.id}] ${why}，开始蓝牙发现和 BLE 广播")
+            current.hotspotWaitDeadline = 0L
+        }
         if (automatic) {
             if (usbBootRetryBudget == null) usbBootRetryBudget = UsbBootDiscoveryPolicy.RetryBudget(now)
             DiagnosticLog.log(TAG, "[${current.id}] CM591 开始自动发现（开机后 ${now}ms）")
@@ -1283,6 +1306,11 @@ class WirelessController(
         /** CM591 发现广播已发出：同步预热热点，手机确认后直接加入，不再等认证通过才开。 */
         @Volatile var discoveryAdvertising = false
 
+        /** CM591 开机发现：热点先开好，等到网卡 IPv4 再发广播；等不到就按超时继续。 */
+        var hotspotWarmRequested = false
+        var hotspotWaitDeadline = 0L
+        var hotspotWaitTask: Runnable? = null
+
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
 
@@ -1603,6 +1631,8 @@ class WirelessController(
         current.tearingDown = true
         current.coldBootStart?.let(handler::removeCallbacks)
         current.coldBootStart = null
+        current.hotspotWaitTask?.let(handler::removeCallbacks)
+        current.hotspotWaitTask = null
         current.inputReady = false
         MediaKeys.gone(current.keys)
         // 0. 先停广播：收尾可能要几秒，别让手机这时再按广播连过来。
@@ -1774,7 +1804,7 @@ class WirelessController(
         // CM591 开机发现在广播发出后就预热（discoveryAdvertising），缩短手机确认后的等待。
         val wanted = current != null && current.carHotspot == null && !wirelessPrefs.wiredOnly && !wiredActive() &&
             when (current.kind) {
-                Kind.USB_BOOT -> current.discoveryAdvertising
+                Kind.USB_BOOT -> current.hotspotWarmRequested || current.discoveryAdvertising
                 else -> current.usb == null &&
                     (current.kind != Kind.RECONNECT || current.phoneArrival.phoneConnected)
             }
@@ -1794,6 +1824,12 @@ class WirelessController(
         LocalHotspotOwner.get(app).keepWarm { Log.i(TAG, "热点：$it") }
     }
 
+    /** CM591 开机发现时，预热热点是否已经拿到网卡 IPv4（拿到才放广播）。 */
+    private fun hotspotIpv4Ready(): Boolean = LocalHotspotOwner.existing()?.warmIpv4Ready == true
+
+    /** 预热热点已经失败（开不了或等不到 IPv4）：不再干等，先放蓝牙发现。 */
+    private fun hotspotWarmFailed(): Boolean = LocalHotspotOwner.existing()?.warmFailed == true
+
     private companion object {
         const val CAR_HOTSPOT_MISSING = "无线方式选了「车机自带热点」，但还没在设置里填热点名和密码"
 
@@ -1810,6 +1846,10 @@ class WirelessController(
 
         /** 广播序列号的取值个数（1 字节）。 */
         const val SEQUENCE_RANGE = 256
+
+        /** CM591 开机发现：先等热点 IPv4 就绪再放广播的上限；等不到就先继续，认证后还会再开热点。 */
+        const val HOTSPOT_READY_WAIT_MS = 15_000L
+        const val HOTSPOT_READY_POLL_MS = 250L
         const val WATCH_SLICE_MS = 60_000L
         const val FOREGROUND_FAILED = "前台服务启动失败"
     }
