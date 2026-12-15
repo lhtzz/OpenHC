@@ -54,10 +54,13 @@ class NearbySession(
     private val random: SecureRandom,
     val link: NearbyLink = NearbyLink.USB,
     val initiator: Boolean = link == NearbyLink.WIFI,
+    /** 握手要在这么久之内完成；无线第一次连接时手机刚起 HiCar，比有线慢，调用方可以放宽。 */
+    private val handshakeTimeoutMillis: Long = HANDSHAKE_TIMEOUT_MILLIS,
 ) {
     init {
         require(link != NearbyLink.USB || !initiator) { "有线控制通道上车机只当应答方" }
         require(link != NearbyLink.WIFI || initiator) { "WiFi 控制通道上车机总是发起方" }
+        require(handshakeTimeoutMillis > 0) { "握手超时必须大于 0" }
     }
 
     private val identity = NearbyIdentity(host, bluetoothAddress)
@@ -101,7 +104,7 @@ class NearbySession(
     fun start(nowMillis: Long): List<NearbyAction> {
         check(!started) { "start 只能调用一次" }
         started = true
-        deadline = nowMillis + HANDSHAKE_TIMEOUT_MILLIS
+        deadline = nowMillis + handshakeTimeoutMillis
         val out = ArrayList<NearbyAction>(2)
         val payload = encodeTlv(ChannelManagement.TAG_CONNECT_ID, ChannelManagement.connectIdValue(nextConnectId()))
         send(ChannelManagement.OUTER_TYPE, payload, out)

@@ -53,7 +53,7 @@ object RfcommListeners {
         serviceName: String,
         uuid: UUID,
         rounds: Int = ROUNDS,
-        intervalMillis: Long = INTERVAL_MS,
+        delays: LongArray = RETRY_DELAYS_MS,
         sleep: (Long) -> Unit = { Thread.sleep(it) },
         cancelled: () -> Boolean = { false },
     ): Attempt = openWithRetry(
@@ -74,7 +74,7 @@ object RfcommListeners {
             },
         ),
         rounds = rounds,
-        intervalMillis = intervalMillis,
+        delays = delays,
         sleep = sleep,
         cancelled = cancelled,
     ).also { opened ->
@@ -84,19 +84,21 @@ object RfcommListeners {
     }
 
     /**
-     * 按 [openers] 的顺序试，每种试一次算一轮；一轮全失败就等 [intervalMillis] 再试下一轮，最多 [rounds] 轮。
+     * 按 [openers] 的顺序试，每种试一次算一轮；一轮全失败就按 [delays] 等一会儿再试下一轮，最多 [rounds] 轮。
      * 某一轮里第一个开成就立刻返回。全失败时把最后一轮的报错拼起来交回去。
      *
-     * [sleep] 只为测试能替换掉，正常运行就是 [Thread.sleep]。
+     * [delays] 的第 n 个是第 n 轮之后等的时间（不够就用最后一个）。[sleep] 只为测试能替换掉，
+     * 正常运行就是 [Thread.sleep]。
      */
     internal fun openWithRetry(
         openers: List<Pair<String, () -> BluetoothServerSocket?>>,
         rounds: Int = ROUNDS,
-        intervalMillis: Long = INTERVAL_MS,
+        delays: LongArray = RETRY_DELAYS_MS,
         sleep: (Long) -> Unit = { Thread.sleep(it) },
         cancelled: () -> Boolean = { false },
     ): Attempt {
         require(rounds >= 1) { "至少试一轮" }
+        require(delays.isNotEmpty()) { "重试间隔不能为空" }
         var last: List<Attempt> = emptyList()
         var done = 0
         for (round in 1..rounds) {
@@ -108,9 +110,9 @@ object RfcommListeners {
             last = attempts
             // 最后一轮不用再等。
             if (round < rounds) {
-                // 用户中途取消（关监听）就别再耗下去了，最多拖 3 秒。
+                // 用户中途取消（关监听）就别再耗下去了，最多几秒。
                 if (cancelled()) break
-                sleep(intervalMillis)
+                sleep(delays.getOrElse(round - 1) { delays.last() })
                 if (cancelled()) break
             }
         }
@@ -442,8 +444,19 @@ object RfcommListeners {
      */
     internal const val ROUNDS = 10
 
-    /** 每轮之间等多久（同上，AOSP 是 300ms）。 */
+    /** 稳态重试间隔（同上，AOSP 是 300ms）；前几轮比它快，见 [RETRY_DELAYS_MS]。 */
     internal const val INTERVAL_MS = 300L
+
+    /**
+     * 每轮之后等多久：前几轮快起（30/60/120/240 ms），之后回到 AOSP 的 300 ms。
+     *
+     * 冷启动时协议栈常常几百毫秒内就好了，固定 300 ms 会把「第 1 轮失败、第 2 轮成功」
+     * 拖成整 300 ms 甚至更多；轮数不变（10 轮），合计从 2.7 秒降到 1.95 秒，
+     * 而且第 2、3 轮分别在 30 ms、90 ms 就试过了。
+     */
+    internal val RETRY_DELAYS_MS = longArrayOf(
+        30, 60, 120, 240, INTERVAL_MS, INTERVAL_MS, INTERVAL_MS, INTERVAL_MS, INTERVAL_MS,
+    )
 
     private const val TAG = "OpenHC-Rfcomm"
 

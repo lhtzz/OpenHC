@@ -29,6 +29,13 @@ object WirelessNetworkPlan {
     /** 系统的本地热点从安卓 8.0（API 26）起才有。 */
     const val HOTSPOT_MIN_SDK = 26
 
+    /**
+     * 开机后多久才允许开本地热点。安卓 4.x 的旧接口在系统 Wi-Fi 服务初始化完之前开不稳：
+     * 2026-12-09 的日志里，开机后 19～21 秒开的热点 3 次里有 3 次被系统收回或拿不到 IPv4；
+     * 开机后 30 秒开的 8 次全部正常。冷启动发现整体按这个下限起（除非用「车机自带热点」）。
+     */
+    const val HOTSPOT_BOOT_SETTLE_MILLIS = 30_000L
+
     /** 开热点的时限：间隔最多 3.5 秒 + 系统开热点（实测一两秒）+ 等网卡地址最多 3 秒，再留余量。 */
     const val HOTSPOT_NETWORK_START_MILLIS = 15_000L
     private const val LEGACY_USB_RECOVERY_NETWORK_MILLIS = 28_000L
@@ -46,9 +53,14 @@ object WirelessNetworkPlan {
     /** 旧 USB 蓝牙路径区分协商、等手机 WiFi 地址、手机连接 TCP；不改有线或其它无线后端的重试。 */
     fun timeouts(legacyUsbBluetooth: Boolean = false, carHotspot: Boolean = false): WirelessTimeouts =
         if (legacyUsbBluetooth) WirelessTimeouts(
+            // 手机偶尔会卡一下：真车日志（2026-12-09）里两次都是车机开了认证子通道、回了通道号，
+            // 手机 5 秒内没有任何动作，会话被判死。成功时手机 0.1～0.4 秒就连上了，放宽到 15 秒不影响正常连接。
+            authChannelAcceptMillis = 15_000L,
             networkStartMillis = if (carHotspot) HOTSPOT_NETWORK_START_MILLIS else LEGACY_USB_RECOVERY_NETWORK_MILLIS,
             wifiNegotiationMillis = 20_000L,
             peerWifiAddressMillis = 8_000L,
             peerWifiAddressRetryMillis = 2_500L,
+            // 无线第一次连的时候手机刚起 HiCar：真车日志里连上控制通道后 5 秒还没握手，放宽到 12 秒。
+            nearbyHandshakeMillis = 12_000L,
         ) else WirelessTimeouts(networkStartMillis = HOTSPOT_NETWORK_START_MILLIS)
 }

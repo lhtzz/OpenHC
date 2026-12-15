@@ -42,9 +42,14 @@ class RfcommListenersTest {
 
     @Test
     fun retryConstantsMatchTheCarBluetoothStack() {
-        // 和这台车机 com.android.bluetooth 里的 10 次 × 300ms 保持一致。
+        // 轮数和稳态间隔与这台车机 com.android.bluetooth 里的 10 次 × 300ms 保持一致。
         assertEquals(10, RfcommListeners.ROUNDS)
         assertEquals(300L, RfcommListeners.INTERVAL_MS)
+        // 前几轮快起，但轮数不能变少（协议栈可能真的要好几百毫秒才就绪）。
+        val delays = RfcommListeners.RETRY_DELAYS_MS
+        assertEquals(RfcommListeners.ROUNDS - 1, delays.size)
+        assertTrue(delays.first() < RfcommListeners.INTERVAL_MS)
+        assertEquals(RfcommListeners.INTERVAL_MS, delays.last())
     }
 
     @Test
@@ -57,7 +62,7 @@ class RfcommListenersTest {
                 "加密+认证监听" to { throw IOException("Error: -1") },
             ),
             rounds = 2,
-            intervalMillis = 300L,
+            delays = longArrayOf(300L),
             sleep = { sleeps += it },
         )
         assertNull(opened.socket)
@@ -72,7 +77,7 @@ class RfcommListenersTest {
     }
 
     @Test
-    fun retriesTenRoundsWithThreeSecondTotalWait() {
+    fun retriesTenRoundsWithFastStartAndAboutTwoSecondTotalWait() {
         var calls = 0
         val sleeps = mutableListOf<Long>()
         val opened = RfcommListeners.openWithRetry(
@@ -86,7 +91,9 @@ class RfcommListenersTest {
         )
         assertEquals(RfcommListeners.ROUNDS, calls)
         assertEquals(RfcommListeners.ROUNDS - 1, sleeps.size)
-        assertEquals(2_700L, sleeps.sum())
+        // 原来固定 300 ms，合计 2700 ms；前几轮快起后是 1950 ms，第 2、3 轮在 30/90 ms 就试过了。
+        assertEquals(1_950L, sleeps.sum())
+        assertEquals(listOf(30L, 60L, 120L, 240L), sleeps.take(4))
         assertEquals(RfcommListeners.ROUNDS, opened.rounds)
     }
 
@@ -100,7 +107,7 @@ class RfcommListenersTest {
                     throw IOException("Error: -1")
                 },
             ),
-            intervalMillis = 300L,
+            delays = longArrayOf(300L),
             sleep = { },
             cancelled = { rounds >= 2 },
         )
@@ -132,7 +139,7 @@ class RfcommListenersTest {
                 },
             ),
             rounds = 2,
-            intervalMillis = 300L,
+            delays = longArrayOf(300L),
             sleep = { },
         )
         assertNull(opened.socket)

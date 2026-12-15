@@ -115,6 +115,11 @@ class WirelessReceiverConfig(
 class WirelessTimeouts(
     /** 认证子通道的端口回给手机之后，等手机连进来。超时就关监听、结束会话。 */
     val authChannelAcceptMillis: Long = 5_000,
+    /**
+     * 手机连上控制通道、握手完成之后，等它在控制通道上请求认证子通道。超时就结束会话。
+     * 没有这个时限时，手机握手后既不请求也不关连接，会话会一直挂着（真车日志 2026-12-09 08:33 见过）。
+     */
+    val authRequestMillis: Long = 20_000,
     /** 一次认证的总时长，从认证子通道连上算起。 */
     val authMillis: Long = 120_000,
     /** 开热点，从认证通过、开始开热点时算起。 */
@@ -135,13 +140,18 @@ class WirelessTimeouts(
     val peerWifiAddressRetryMillis: Long? = null,
     /** 热点已就绪后等手机协商请求/确认的时限；未指定时沿用原流程。 */
     val wifiNegotiationMillis: Long? = null,
+    /**
+     * 控制通道连上后等手机握手的时限。无线第一次连接时手机刚起 HiCar，比有线慢（真车见过 5 秒还没动静），
+     * 无线调用方可以放宽；有线沿用 [NearbySession.HANDSHAKE_TIMEOUT_MILLIS]。
+     */
+    val nearbyHandshakeMillis: Long = 5_000,
 ) {
     init {
         require(
-            authChannelAcceptMillis > 0 && authMillis > 0 && networkStartMillis > 0 && phoneJoinMillis > 0 &&
+            authChannelAcceptMillis > 0 && authRequestMillis > 0 && authMillis > 0 && networkStartMillis > 0 && phoneJoinMillis > 0 &&
                 reconnectAuthConnectMillis > 0 && reconnectAnswerMillis > 0 && reconnectConfirmMillis > 0 &&
                 peerWifiAddressMillis > 0 && (peerWifiAddressRetryMillis == null || peerWifiAddressRetryMillis in 1 until peerWifiAddressMillis) &&
-                (wifiNegotiationMillis == null || wifiNegotiationMillis > 0),
+                (wifiNegotiationMillis == null || wifiNegotiationMillis > 0) && nearbyHandshakeMillis > 0,
         ) {
             "超时必须为正"
         }

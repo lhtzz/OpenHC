@@ -86,7 +86,7 @@ internal class ProductionWirelessLayers(
     override fun bluetoothNearby(initiator: Boolean): BluetoothNearbyLayer = BluetoothNearbyAdapter(
         NearbySession(
             config.identity.host, config.identity.nearbyKeys, config.bluetoothAddress, config.random,
-            NearbyLink.BLUETOOTH, initiator,
+            NearbyLink.BLUETOOTH, initiator, config.timeouts.nearbyHandshakeMillis,
         ),
     )
 

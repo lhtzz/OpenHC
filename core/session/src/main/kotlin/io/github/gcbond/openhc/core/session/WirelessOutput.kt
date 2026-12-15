@@ -217,6 +217,12 @@ sealed class WirelessEndReason {
     enum class RetryHint {
         CONTROL_CLOSED_BEFORE_WIFI, BLUETOOTH_HANDSHAKE_TIMEOUT, PHONE_JOIN_TIMEOUT, TRUSTED_AUTH_JSON_BOUNDARY,
         WIFI_NEGOTIATION_TIMEOUT, PEER_WIFI_ADDRESS_TIMEOUT,
+
+        /**
+         * 认证子通道这一步没等到手机：车机开了监听、回了通道号，手机没连上来；或者握手后手机一直没请求子通道。
+         * 真车日志里手机偶尔会卡 8～13 秒才动作（见 docs/DISCOVERY-CONNECT-LATENCY.md），值得整次重试一次。
+         */
+        AUTH_CHANNEL_TIMEOUT,
     }
 
     /** 建立 WiFi 数据通道之前的某一步失败（超时、手机拒绝、对端关闭、平台出错、数据不合法等）。 */

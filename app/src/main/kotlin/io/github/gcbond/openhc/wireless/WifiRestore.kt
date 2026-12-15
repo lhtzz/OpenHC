@@ -119,7 +119,9 @@ internal class WifiRestorer(
         // 本进程没开过热点就什么都不用做（也不必为此起热点那边的线程）。
         val hotspots = LocalHotspotOwner.existing() ?: return
         if (!hotspots.stationWasOnBeforeHotspot) return
-        if (!settingEnabled()) {
+        // 为了开热点是本应用主动关掉的车机 WiFi：即使「退出后恢复车机 WiFi」关着也要恢复，
+        // 不能把车机 WiFi 永久留在关掉的状态。
+        if (!settingEnabled() && !hotspots.stationDisabledByApp) {
             hotspots.clearStationNote()
             return
         }
@@ -151,7 +153,7 @@ internal class WifiRestorer(
         val wifiOn = wifiEnabled()
         val decision = WifiRestorePolicy.decide(
             WifiRestorePolicy.Input(
-                settingEnabled = settingEnabled(),
+                settingEnabled = settingEnabled() || hotspots.stationDisabledByApp,
                 wifiTakenDown = hotspots.stationWasOnBeforeHotspot,
                 hotspotBusy = hotspots.busy,
                 wifiEnabledNow = wifiOn,

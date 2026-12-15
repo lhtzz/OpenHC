@@ -5,6 +5,8 @@
 
 # Gradle / Kotlin
 .gradle/
+.gradle-user/
+.build-stage/
 .kotlin/
 build/
 local.properties

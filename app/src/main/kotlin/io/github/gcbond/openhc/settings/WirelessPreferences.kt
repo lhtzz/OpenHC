@@ -39,8 +39,18 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_USB_BOOT_DISCOVERY, value) }
 
     /**
+     * 开机发现时车机主动拨号（试验，默认关）：广播发出后先建一条到上次连成功过的手机的 ACL，
+     * 看手机自己的 HiCar 会不会马上发起 RFCOMM。只建 ACL，25 秒没动静就断开，广播不受影响。
+     */
+    var pagePhoneOnDiscovery: Boolean
+        get() = prefs.getBoolean(KEY_PAGE_PHONE_ON_DISCOVERY, false)
+        set(value) = prefs.edit { putBoolean(KEY_PAGE_PHONE_ON_DISCOVERY, value) }
+
+    /**
      * CM591 开机自动发现：从系统开机算起，到第几秒才启用经典蓝牙监听和 BLE 发现广播。
      * 默认 10 秒；早期版本固定 32 秒。只影响自动入口，不影响手动扫码。
+     * 用应用自己开的本地热点时另有 30 秒硬下限（[io.github.gcbond.openhc.wireless.WirelessNetworkPlan.HOTSPOT_BOOT_SETTLE_MILLIS]）：
+     * 旧接口热点在系统 Wi-Fi 初始化完之前开不稳。
      */
     var usbBootDelaySeconds: Int
         get() = prefs.getInt(KEY_USB_BOOT_DELAY_SECONDS, DEFAULT_USB_BOOT_DELAY_SECONDS)
@@ -158,6 +168,7 @@ class WirelessPreferences(context: Context) {
         private const val KEY_USB_BLUETOOTH = "usb_bluetooth"
         private const val KEY_USB_BOOT_DISCOVERY = "usb_boot_discovery"
         private const val KEY_USB_BOOT_DELAY_SECONDS = "usb_boot_delay_seconds"
+        private const val KEY_PAGE_PHONE_ON_DISCOVERY = "usb_boot_page_phone"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
         private const val KEY_KNOWN_PHONES = "known_phones"
 

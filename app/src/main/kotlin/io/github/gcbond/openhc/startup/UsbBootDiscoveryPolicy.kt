@@ -21,9 +21,19 @@ internal object UsbBootDiscoveryPolicy {
      * 该值只是试验，未经过多轮实车验证，现在默认 10 秒。
      */
     const val DEFAULT_BOOT_SETTLE_UPTIME_MS = 10_000L
-    private val retryDelaysMs = longArrayOf(3_000L, 6_000L)
+    /**
+     * 失败后隔多久重试：5 秒、10 秒、15 秒（最多三次）。原来 3/6 秒两次；真车日志里 3 秒后重试时
+     * 手机刚连上 8 毫秒就把控制通道关了，多留一点时间让手机把上一次的链路放干净。
+     */
+    private val retryDelaysMs = longArrayOf(5_000L, 10_000L, 15_000L)
 
-    /** 一个自动发现周期内，限时两次。时间取从开机开始的单调时钟，不用校时会改变的墙钟。 */
+    /**
+     * 手机连上来又马上断开、或者连上后没握手：这时手机一般已经就绪，1 秒后就能连上。
+     * 真车日志里这种情况重试 5 秒后必成，缩到 1 秒可以让第一次就成功的观感好一些。
+     */
+    private const val FAST_RETRY_MS = 1_000L
+
+    /** 一个自动发现周期内，最多重试三次。时间取从开机开始的单调时钟，不用校时会改变的墙钟。 */
     class RetryBudget(private val startedAtMs: Long) {
         private var used = 0
 
@@ -32,7 +42,10 @@ internal object UsbBootDiscoveryPolicy {
             val keepalive = (reason as? WirelessEndReason.Wired)?.reason as? EndReason.NetworkError
             val canRetry = (reason as? WirelessEndReason.Failed)?.retryHint != null || keepalive?.channel == SessionChannel.KEEPALIVE
             if (projected || stopped || !canRetry) return null
-            val delayMs = retryDelaysMs.getOrNull(used) ?: return null
+            val hint = (reason as? WirelessEndReason.Failed)?.retryHint
+            val fast = used == 0 && (hint == WirelessEndReason.RetryHint.CONTROL_CLOSED_BEFORE_WIFI ||
+                hint == WirelessEndReason.RetryHint.BLUETOOTH_HANDSHAKE_TIMEOUT)
+            val delayMs = if (fast) FAST_RETRY_MS else retryDelaysMs.getOrNull(used) ?: return null
             return if (isOpen(nowMs + delayMs)) Retry(++used, retryDelaysMs.size, delayMs) else null
         }
 

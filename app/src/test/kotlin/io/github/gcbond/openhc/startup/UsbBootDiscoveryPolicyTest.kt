@@ -59,17 +59,36 @@ class UsbBootDiscoveryPolicyTest {
     }
 
     @Test
-    fun transientPreProjectionFailuresHaveAtMostTwoRetriesWithinTheDiscoveryWindow() {
+    fun phoneSideAbortsRetryInOneSecondOtherFailuresKeepTheBaseDelay() {
+        val handshake = WirelessEndReason.Failed(
+            WirelessStep.BLUETOOTH, "handshake", WirelessEndReason.RetryHint.BLUETOOTH_HANDSHAKE_TIMEOUT,
+        )
+        val join = WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "timeout", WirelessEndReason.RetryHint.PHONE_JOIN_TIMEOUT)
+        assertEquals(1_000L, UsbBootDiscoveryPolicy.RetryBudget(0).next(10_000, handshake, projected = false, stopped = false)?.delayMs)
+        assertEquals(5_000L, UsbBootDiscoveryPolicy.RetryBudget(0).next(10_000, join, projected = false, stopped = false)?.delayMs)
+        // 只有第一次重试用 1 秒，之后回到 10 秒。
+        val budget = UsbBootDiscoveryPolicy.RetryBudget(0)
+        assertEquals(1_000L, budget.next(10_000, handshake, projected = false, stopped = false)?.delayMs)
+        assertEquals(10_000L, budget.next(20_000, handshake, projected = false, stopped = false)?.delayMs)
+    }
+
+    @Test
+    fun transientPreProjectionFailuresHaveAtMostThreeRetriesWithinTheDiscoveryWindow() {
         val budget = UsbBootDiscoveryPolicy.RetryBudget(1000)
         val closed = WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "closed", WirelessEndReason.RetryHint.CONTROL_CLOSED_BEFORE_WIFI)
         val join = WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "timeout", WirelessEndReason.RetryHint.PHONE_JOIN_TIMEOUT)
-        assertEquals(UsbBootDiscoveryPolicy.Retry(1, 2, 3000), budget.next(39_000, closed, projected = false, stopped = false))
-        assertEquals(UsbBootDiscoveryPolicy.Retry(2, 2, 6000), budget.next(82_000, join, projected = false, stopped = false))
+        // 手机连上又马上关掉：手机这时已经就绪，1 秒就重试；后面按 10/15 秒（最多三次）。
+        assertEquals(UsbBootDiscoveryPolicy.Retry(1, 3, 1_000), budget.next(39_000, closed, projected = false, stopped = false))
+        assertEquals(UsbBootDiscoveryPolicy.Retry(2, 3, 10_000), budget.next(82_000, join, projected = false, stopped = false))
+        assertEquals(UsbBootDiscoveryPolicy.Retry(3, 3, 15_000), budget.next(95_000, closed, projected = false, stopped = false))
         assertNull(budget.next(103_000, closed, projected = false, stopped = false))
         assertEquals(1000L, budget.remainingDiscoveryMs(120_000))
         assertFalse(budget.isOpen(121_000))
         assertEquals(0L, budget.remainingDiscoveryMs(121_000))
-        assertNull(UsbBootDiscoveryPolicy.RetryBudget(1000).next(118_000, closed, projected = false, stopped = false))
+        // 剩下不到 1 秒（连最快的重试都来不及）就不再排。
+        assertNull(UsbBootDiscoveryPolicy.RetryBudget(1000).next(120_000, closed, projected = false, stopped = false))
+        // 还剩 2 秒时可以排那次 1 秒的快重试。
+        assertEquals(1_000L, UsbBootDiscoveryPolicy.RetryBudget(1000).next(118_000, closed, projected = false, stopped = false)?.delayMs)
     }
 
     @Test
@@ -95,7 +114,8 @@ class UsbBootDiscoveryPolicyTest {
         assertNull(b.next(500, udp, projected = false, stopped = true))
         assertEquals(1, b.next(500, udp, projected = false, stopped = false)?.number)
         assertEquals(2, b.next(7000, address, projected = false, stopped = false)?.number)
-        assertNull(b.next(14_000, address, projected = false, stopped = false))
+        assertEquals(3, b.next(14_000, address, projected = false, stopped = false)?.number)
+        assertNull(b.next(29_000, address, projected = false, stopped = false))
     }
 
     @Test
@@ -131,7 +151,8 @@ class UsbBootDiscoveryPolicyTest {
         assertNull(b.next(40_000L, timedOut, projected = false, stopped = true))
         assertEquals(1, b.next(40_000L, timedOut, projected = false, stopped = false)?.number)
         assertEquals(2, b.next(48_000L, timedOut, projected = false, stopped = false)?.number)
-        assertNull(b.next(60_000L, timedOut, projected = false, stopped = false))
+        assertEquals(3, b.next(60_000L, timedOut, projected = false, stopped = false)?.number)
+        assertNull(b.next(75_000L, timedOut, projected = false, stopped = false))
     }
 
     @Test

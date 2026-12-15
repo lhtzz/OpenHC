@@ -104,6 +104,12 @@ class ReceiverSession internal constructor(
     private var dmsdpControlListener: Endpoint? = null
     private var dmsdpControl: Endpoint? = null
     private var keepAlive: Endpoint? = null
+
+    /**
+     * 第一次保活发送失败的时刻（0 = 没在失败）。热点网卡被系统重配的那一两秒，sendto 会失败，
+     * 但会话本身还是好的：先忍 [KEEPALIVE_ERROR_TOLERANCE_MILLIS]，期间收到手机的保活就清零。
+     */
+    private var keepAliveErrorAt = 0L
     private var hisightControl: Endpoint? = null
     private var video: Endpoint? = null
     private var remote: Endpoint? = null
@@ -319,7 +325,10 @@ class ReceiverSession internal constructor(
             if (ep.state != State.OPEN) return@session
             val layer = checkNotNull(dmsdp)
             when {
-                ep === keepAlive -> handleDmsdp(call(SessionLayer.DMSDP) { layer.onDatagram(data, offset, length, nowMillis) }, out)
+                ep === keepAlive -> {
+                    keepAliveErrorAt = 0L
+                    handleDmsdp(call(SessionLayer.DMSDP) { layer.onDatagram(data, offset, length, nowMillis) }, out)
+                }
                 ep === audioListener && ep.kind == Kind.UDP -> {
                     // UDP 没有「连上」：第一个数据报到达就当手机开始发了，之后每个数据报是完整的一帧，按到达顺序喂。
                     if (!audioUdpHeard) {
@@ -379,6 +388,14 @@ class ReceiverSession internal constructor(
         if (isMic(ep)) {
             onMicIoError(ep, message, nowMillis, out)
             return@session
+        }
+        if (ep === keepAlive) {
+            // 保活只是心跳：热点网卡被系统重配时 sendto 会短暂失败，忍几秒再判死，别把好好的投屏断掉。
+            if (keepAliveErrorAt == 0L) {
+                keepAliveErrorAt = nowMillis
+                return@session
+            }
+            if (nowMillis - keepAliveErrorAt < KEEPALIVE_ERROR_TOLERANCE_MILLIS) return@session
         }
         // 除音频、麦克风以外，任何一条还在用的连接、监听或 UDP 出错都结束整个会话。
         finish(EndReason.NetworkError(ep.channel, message), out)
@@ -945,6 +962,9 @@ class ReceiverSession internal constructor(
     override fun toString() = "ReceiverSession(已结束=$ended, 认证=$authSucceeded, 投屏=${hisight != null}, 帧=$framesDelivered)"
 
     private companion object {
+        /** 保活发送失败能忍多久（毫秒）：这段时间里只要收到手机的保活就清零。 */
+        const val KEEPALIVE_ERROR_TOLERANCE_MILLIS = 5_000L
+
         /** 设备服务状态通知（命令 103）的动作：202 是服务暂停（投屏界面上点「车机」图标时，手机对显示服务发这个）。 */
         const val SERVICE_ACTION_PAUSE = 202
 

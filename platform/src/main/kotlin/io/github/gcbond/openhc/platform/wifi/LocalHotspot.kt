@@ -132,6 +132,10 @@ class LocalHotspotOwner private constructor(context: Context) {
     @Volatile
     private var stationNote = false
 
+    /** 为了开旧接口热点，本应用主动把车机 WiFi 关掉了：结束后必须恢复（不管「退出后恢复车机 WiFi」开没开）。 */
+    @Volatile
+    private var stationOffByApp = false
+
     @Volatile
     private var busyNow = false
 
@@ -143,7 +147,11 @@ class LocalHotspotOwner private constructor(context: Context) {
 
     fun clearStationNote() {
         stationNote = false
+        stationOffByApp = false
     }
+
+    /** 车机 WiFi 是不是本应用为了开热点关掉的；是的话连接结束后一定要恢复。 */
+    val stationDisabledByApp: Boolean get() = stationOffByApp
 
     /** 有连接在用（或在等）热点，或者有申请还没回话。 */
     val busy: Boolean get() = busyNow
@@ -200,6 +208,19 @@ class LocalHotspotOwner private constructor(context: Context) {
         private var wlanFallbackAt = 0L
         private val poll = Runnable { pollAddress() }
 
+        /** 旧接口热点开好之后定期看一眼还在不在：蓝牙一建立链路，这台车机的热点有时会被系统关掉。 */
+        private val apPoll = Runnable { pollApAlive() }
+        private var apTicks = 0
+
+        /** 已经记过「正在被系统关闭」：同一次关闭只记一行。 */
+        private var disablingNoted = false
+
+        /** 会话期间车机 WiFi 被打开的记录：单射频车机上这会直接顶掉热点。 */
+        private var stationOnNoted = false
+
+        /** 已经记过「热点网卡上没有 IPv4」：同一次会话只记一行。 */
+        private var addressLostNoted = false
+
         override fun start() {
             handler.post {
                 if (stopped || stage != Stage.NEW) return@post
@@ -218,6 +239,7 @@ class LocalHotspotOwner private constructor(context: Context) {
                 if (stage == Stage.ENDED && !runs.containsKey(id)) return@post
                 stage = Stage.ENDED
                 handler.removeCallbacks(poll)
+                handler.removeCallbacks(apPoll)
                 runs.remove(id)
                 val finish = Runnable {
                     draining.remove(id)
@@ -268,12 +290,20 @@ class LocalHotspotOwner private constructor(context: Context) {
             }
             if (Build.VERSION.SDK_INT in 16..17) {
                 val state = wifi?.let(LegacyHotspot::state) ?: -1
-                log("热点地址等待到期：系统 AP 状态=$state；有 IPv4 的接口（接口名=地址数）" +
-                    " 开启前 ${LocalHotspotRules.addressSnapshotSummary(before)}，" +
-                    "此刻 ${LocalHotspotRules.addressSnapshotSummary(addresses)}")
-                if (state == WIFI_AP_STATE_ENABLED && !LocalHotspotRules.hasPossibleHotspotIpv4(addresses, stationIp) &&
-                    recoverLegacyIpv4()
-                ) return
+                log(
+                    "热点地址等待到期：系统 AP 状态=$state；车机 WiFi ${if (stationEnabled()) "开着" else "关着"}；" +
+                        "有 IPv4 的接口（接口名=地址数） 开启前 ${LocalHotspotRules.addressSnapshotSummary(before)}，" +
+                        "此刻 ${LocalHotspotRules.addressSnapshotSummary(addresses)}",
+                )
+                // 系统把热点收回去了（旧接口在开机头几十秒会这样）也要重开一次；只在确实没有可用热点地址时重开。
+                val apDown = state == WIFI_AP_STATE_DISABLED || state == WIFI_AP_STATE_FAILED
+                if ((state == WIFI_AP_STATE_ENABLED || apDown) &&
+                    !LocalHotspotRules.hasPossibleHotspotIpv4(addresses, stationIp)
+                ) {
+                    // 等待期间车机 WiFi 又被打开（系统自动连网）也会让热点拿不到地址：先关掉再重开。
+                    if (!stationOffByApp && stationEnabled() && stationFrequency() == 0) disableStationWifiForLegacyAp()
+                    if (recoverLegacyIpv4()) return
+                }
             }
             val prefix = if (recoveryConfig == null) "系统报告热点已开启" else "应用热点重开后系统已报告开启"
             fail("$prefix，但 ${addressWait / 1000} 秒内没在网卡上找到热点 IPv4 地址")
@@ -290,9 +320,55 @@ class LocalHotspotOwner private constructor(context: Context) {
             recoveryConfig = config
             info = null
             stage = Stage.WAITING_SYSTEM
-            log("已开启的应用热点没有 IPv4：保留蓝牙认证和热点配置，关闭本次热点后重开一次")
+            val state = wifi?.let(LegacyHotspot::state) ?: -1
+            log("应用热点没有 IPv4（系统 AP 状态=$state）：保留蓝牙认证和热点配置，关闭本次热点后重开一次")
             drive { machine.restartOwned(id, now()) }
             return true
+        }
+
+        /**
+         * 旧接口热点开好之后：系统有时会在手机连上蓝牙、或者车机 WiFi 打开的瞬间把热点关掉（AP 状态 11/14），
+         * 手机随后就连不上热点、表现为「手机没在时限内连上车机 WiFi 上的端口」。这里定期看一眼，发现被关掉就重开一次。
+         */
+        private fun pollApAlive() {
+            if (stopped || stage != Stage.READY || Build.VERSION.SDK_INT !in 16..17) return
+            if (!stationOnNoted && stationEnabled()) {
+                stationOnNoted = true
+                log("车机 WiFi 被打开了：单射频车机上热点会被顶掉（热点接着被关多半就是这个）")
+            }
+            val state = wifi?.let(LegacyHotspot::state) ?: return
+            if (state == WIFI_AP_STATE_DISABLED || state == WIFI_AP_STATE_FAILED) {
+                log("热点被系统关掉了（系统 AP 状态=$state，车机 WiFi ${if (stationEnabled()) "开着" else "关着"}）：重开一次")
+                recoverLegacyIpv4()
+                return
+            }
+            if (state == WIFI_AP_STATE_DISABLING && !disablingNoted) {
+                // 10 = 正在关：系统（或车机设置里的热点开关）已经动手了，会话大概率马上断，先记下来。
+                disablingNoted = true
+                log("热点正在被系统关闭（系统 AP 状态=10，车机 WiFi ${if (stationEnabled()) "开着" else "关着"}）")
+            } else if (state == WIFI_AP_STATE_ENABLED) {
+                disablingNoted = false
+            }
+            // 每 2 秒看一眼热点网卡还有没有 IPv4：系统重配网卡时 AP 状态可能还是 13，但地址已经没了，会话随后就断。
+            if (state == WIFI_AP_STATE_ENABLED && apTicks % AP_ADDRESS_CHECK_TICKS == 0 && !addressLostNoted) {
+                val addresses = snapshot()
+                if (!LocalHotspotRules.hasPossibleHotspotIpv4(addresses, null)) {
+                    addressLostNoted = true
+                    log(
+                        "热点网卡上没有 IPv4 地址了（系统 AP 状态=$state，有 IPv4 的接口 " +
+                            "${LocalHotspotRules.addressSnapshotSummary(addresses)}）：热点被系统重配了，会话可能要断",
+                    )
+                }
+            }
+            // 每分钟记一行，用来回答「投屏一会儿就断，是不是热点没了」。
+            apTicks++
+            if (apTicks % AP_HEARTBEAT_TICKS == 0) {
+                log(
+                    "热点自检：系统 AP 状态=$state，车机 WiFi ${if (stationEnabled()) "开着" else "关着"}，" +
+                        "有 IPv4 的接口 ${LocalHotspotRules.addressSnapshotSummary(snapshot())}",
+                )
+            }
+            handler.postDelayed(apPoll, AP_POLL_MS)
         }
 
         private fun ready(interfaceName: String, ip: String) {
@@ -306,6 +382,7 @@ class LocalHotspotOwner private constructor(context: Context) {
             val (frequency, frequencySource) = LocalHotspotRules.estimateFrequency(read.hint, infoWatcher?.frequencyMhz ?: 0)
             val hotspot = LocalHotspot(ip, name, bssid, passphrase, frequency, interfaceName, macSource, frequencySource, read.security)
             stage = Stage.READY
+            if (Build.VERSION.SDK_INT in 16..17) handler.postDelayed(apPoll, AP_POLL_MS)
             log(
                 "热点就绪：$hotspot；频率：${frequencySource.label}；BSSID：${macSource.label}；" +
                     "车机 WiFi 现在${if (stationEnabled()) "开着" else "关着"}（当前连接 ${stationFrequency()} MHz）",
@@ -317,6 +394,7 @@ class LocalHotspotOwner private constructor(context: Context) {
             if (stage == Stage.ENDED) return
             stage = Stage.ENDED
             handler.removeCallbacks(poll)
+            handler.removeCallbacks(apPoll)
             log("热点没开成：$message")
             if (!stopped) events.onFailed(message)
         }
@@ -336,6 +414,7 @@ class LocalHotspotOwner private constructor(context: Context) {
         fun lose(message: String) {
             if (stage != Stage.READY) return fail(message)
             stage = Stage.ENDED
+            handler.removeCallbacks(apPoll)
             log(message)
             if (!stopped) events.onLost(message)
         }
@@ -468,10 +547,15 @@ class LocalHotspotOwner private constructor(context: Context) {
             return rejected("原应用热点没有确认关闭（系统 AP 状态=$apBefore），不重复开")
         }
         legacyOpenedFromDisabled = apBefore == WIFI_AP_STATE_DISABLED
+        // 单射频车机上车机 WiFi 开着时，系统常常开不起热点，或者热点拿不到 IPv4。只在 WiFi 没连着网时先关掉它
+        // （连着网就不动车主的网络，仍按失败提示处理），连接结束后由 WifiRestorer 恢复。
+        if (stationOn && !stationOffByApp && stationFrequency() == 0) {
+            disableStationWifiForLegacyAp()
+        }
         val bootTime = if (Build.VERSION.SDK_INT in 16..17) "；开机后 ${now()}ms" else ""
         note(
             "向系统申请热点（安卓 ${Build.VERSION.RELEASE} 的旧接口，普通个人热点；" +
-                "车机 WiFi ${if (stationOn) "开着，当前连接 ${stationFrequency()} MHz" else "关着"}$bootTime）",
+                "车机 WiFi ${if (stationEnabled()) "开着，当前连接 ${stationFrequency()} MHz" else "关着"}$bootTime）",
         )
         val config = try {
             recovery ?: LegacyHotspot.configuration()
@@ -530,6 +614,36 @@ class LocalHotspotOwner private constructor(context: Context) {
             ""
         }
         rejected(message + hint)
+    }
+
+    /**
+     * 开热点前把车机 WiFi 关掉（只关没连着网的那种）。返回是否确认关掉了。
+     * 系统不开热点时状态会停在 FAILED，或者热点开了但网卡一直拿不到 IPv4，这两种日志里都见过。
+     */
+    private fun disableStationWifiForLegacyAp(): Boolean {
+        val manager = wifi ?: return false
+        // 已经是关的：不是我们关的，不用记、也不用恢复。
+        if (!stationEnabled()) return true
+        note("开热点前先关掉车机 WiFi（它开着时系统常开不起热点，或者热点拿不到 IPv4）")
+        try {
+            manager.setWifiEnabled(false)
+        } catch (e: RuntimeException) {
+            note("关车机 WiFi 出错：${e.javaClass.simpleName}；继续开热点")
+            return false
+        }
+        val deadline = now() + STATION_OFF_WAIT_MS
+        while (stationEnabled() && now() < deadline) {
+            try {
+                Thread.sleep(STATION_POLL_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        val off = !stationEnabled()
+        if (off) stationOffByApp = true
+        note(if (off) "车机 WiFi 已关闭，接着开热点" else "车机 WiFi 还没关掉（系统拒绝或很慢），继续开热点")
+        return off
     }
 
     /** 旧接口开的热点：配置是我们自己给的那份，读回来核对。 */
@@ -745,6 +859,19 @@ class LocalHotspotOwner private constructor(context: Context) {
     companion object {
         const val ADDRESS_POLL_MS = 100L
 
+    /** 热点开好之后多久看一眼系统 AP 状态（旧接口，只用来发现"被系统关掉"）。 */
+    private const val AP_POLL_MS = 500L
+
+    /** 热点自检日志的间隔（按轮询次数算：500ms × 120 = 60 秒）。 */
+    private const val AP_HEARTBEAT_TICKS = 120
+
+    /** 热点网卡 IPv4 的检查间隔（500ms × 4 = 2 秒）。 */
+    private const val AP_ADDRESS_CHECK_TICKS = 4
+
+    /** 开热点前关车机 WiFi：查状态的间隔和最多等多久。 */
+    private const val STATION_POLL_MS = 100L
+    private const val STATION_OFF_WAIT_MS = 2_500L
+
         /** 挂上了热点信息回调时，系统开好热点后等它回报实际频率和 BSSID 的上限（到点按推测）。 */
         const val INFO_WAIT_MS = 1_500L
 
@@ -766,7 +893,8 @@ class LocalHotspotOwner private constructor(context: Context) {
         private const val LEGACY_START_WAIT_MS = 10_000L
 
         /** 旧接口的 `getWifiApState()` 取值（WifiManager 里是 @hide 常量，这里写字面值）。 */
-        private const val WIFI_AP_STATE_DISABLED = 11
+        private const val WIFI_AP_STATE_DISABLING = 10
+    private const val WIFI_AP_STATE_DISABLED = 11
         private const val WIFI_AP_STATE_ENABLED = 13
         private const val WIFI_AP_STATE_FAILED = 14
 

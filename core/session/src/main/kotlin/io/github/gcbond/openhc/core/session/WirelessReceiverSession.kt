@@ -151,6 +151,9 @@ class WirelessReceiverSession internal constructor(
     private var phoneOnWifi = false
 
     private var authAcceptDeadline: Long? = null
+
+    /** 手机握手完成后等它请求认证子通道的时限（只对手机连上来、不是车机主动回连的会话）。 */
+    private var authRequestDeadline: Long? = null
     private var authDeadline: Long? = null
     private var networkDeadline: Long? = null
     private var negotiationDeadline: Long? = null
@@ -167,7 +170,8 @@ class WirelessReceiverSession internal constructor(
             if (ended) return null
             val handshake = nearby?.takeIf { control?.state == State.OPEN }?.nextTickAtMillis
             return listOfNotNull(
-                handshake, reconnectDeadline, authAcceptDeadline, authDeadline, networkDeadline, negotiationDeadline,
+                handshake, reconnectDeadline, authAcceptDeadline, authRequestDeadline, authDeadline, networkDeadline,
+                negotiationDeadline,
                 peerAddressDeadline, peerAddressRetryAt, joinDeadline, wired?.nextTickAtMillis,
             ).minOrNull()
         }
@@ -451,6 +455,17 @@ class WirelessReceiverSession internal constructor(
         if (due(reconnectDeadline, nowMillis)) {
             finish(WirelessEndReason.ReconnectFailed(if (awaitingPhone) "手机上一直没确认" else "手机一直没回应"), nowMillis, out)
         }
+        if (due(authRequestDeadline, nowMillis)) {
+            authRequestDeadline = null
+            finish(
+                WirelessEndReason.Failed(
+                    WirelessStep.AUTH,
+                    "手机握手后 ${config.timeouts.authRequestMillis / 1000} 秒内没有请求认证子通道",
+                    WirelessEndReason.RetryHint.AUTH_CHANNEL_TIMEOUT,
+                ),
+                nowMillis, out,
+            )
+        }
         if (due(authAcceptDeadline, nowMillis)) {
             val detail = if (authListener == null) {
                 "车机 ${config.timeouts.reconnectAuthConnectMillis} 毫秒内没连上手机的认证子通道"
@@ -458,7 +473,10 @@ class WirelessReceiverSession internal constructor(
                 "手机 ${config.timeouts.authChannelAcceptMillis} 毫秒内没连上认证子通道"
             }
             close(authListener, out)
-            finish(WirelessEndReason.Failed(WirelessStep.AUTH, detail), nowMillis, out)
+            finish(
+                WirelessEndReason.Failed(WirelessStep.AUTH, detail, WirelessEndReason.RetryHint.AUTH_CHANNEL_TIMEOUT),
+                nowMillis, out,
+            )
         }
         if (due(authDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.AUTH, "认证超时"), nowMillis, out)
         if (due(networkDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.WIFI_NETWORK, "建网超时"), nowMillis, out)
@@ -517,11 +535,16 @@ class WirelessReceiverSession internal constructor(
                 is BluetoothOutput.Send -> write(control, o.bytes, out)
                 is BluetoothOutput.HandshakeCompleted -> {
                     out.add(WirelessEvent.BluetoothHandshakeCompleted(o.encrypted))
-                    if (reconnect != null) requestAuthChannel(nowMillis, out)
+                    if (reconnect != null) {
+                        requestAuthChannel(nowMillis, out)
+                    } else {
+                        // 手机连上来的会话：接下来要等手机自己请求认证子通道，等不到就说明手机卡住了，别无限等。
+                        authRequestDeadline = nowMillis + config.timeouts.authRequestMillis
+                    }
                 }
                 BluetoothOutput.HandshakeTimedOut -> finish(
                     WirelessEndReason.Failed(
-                        WirelessStep.BLUETOOTH, "连上后 ${NearbySession.HANDSHAKE_TIMEOUT_MILLIS / 1000} 秒内握手没完成",
+                        WirelessStep.BLUETOOTH, "连上后 ${config.timeouts.nearbyHandshakeMillis / 1000} 秒内握手没完成",
                         WirelessEndReason.RetryHint.BLUETOOTH_HANDSHAKE_TIMEOUT,
                     ),
                     nowMillis, out,
@@ -548,6 +571,8 @@ class WirelessReceiverSession internal constructor(
             rejectSubchannel(request, "蓝牙控制通道上只开认证子通道", nowMillis, out)
             return
         }
+        // 手机来要认证子通道了，握手后的等待就算结束；之后由 authAcceptDeadline 接手。
+        authRequestDeadline = null
         if (reconnect != null) {
             // 主动回连时手机自己来请求（例如手机上确认之后）：车机还没按手机给的通道号去连，就照手机连上来时的做法接受。
             if (authConn != null && authListener == null) {

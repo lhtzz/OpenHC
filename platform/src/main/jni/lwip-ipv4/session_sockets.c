@@ -95,6 +95,9 @@ static err_t tcp_connected(void *arg, struct tcp_pcb *pcb, err_t error) {
 
 static void watch_stream(struct slot *s, struct tcp_pcb *pcb) {
     s->tcp = pcb;
+    /* 协议层一帧一次 write、一问一答：关掉 Nagle，免得多帧连发时后一帧被压到下一个 ACK（最多 40 ms）。
+     * 拨出去的连接和接受到的连接都走这里。 */
+    tcp_nagle_disable(pcb);
     tcp_arg(pcb, s);
     tcp_err(pcb, tcp_error);
     tcp_recv(pcb, tcp_receive);

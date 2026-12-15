@@ -4,7 +4,9 @@
     <string name="settings_usb_boot_discovery_hint">先扫码投屏一次，并为 CM591 设置默认 USB 授权。冷启动按下面设置的「开机广播延迟」自动发广播；手机可能要求点确认。</string>
     <string name="settings_usb_boot_delay">开机广播延迟</string>
     <string name="settings_usb_boot_delay_value">%1$d 秒</string>
-    <string name="settings_usb_boot_delay_hint">从系统开机算起，到第几秒才启用经典蓝牙监听和 BLE 发现广播。系统开机广播通常要 24～25 秒才送到，设得比它小等同于广播一到就开始；只影响 CM591 自动发现。</string>
+    <string name="settings_usb_boot_delay_hint">从系统开机算起，到第几秒才启用经典蓝牙监听和 BLE 发现广播。系统开机广播通常要 24～25 秒才送到，设得比它小等同于广播一到就开始。用应用自己开的本地热点时不会早于 30 秒（系统 Wi-Fi 在那之前没稳，热点会被收回或拿不到 IP）；选「车机自带热点」时按这里的时间起。</string>
+    <string name="settings_usb_page_phone">开机发现时车机先拨一下手机（试验）</string>
+    <string name="settings_usb_page_phone_hint">广播发出后，车机主动建一条蓝牙链路给上次连成功过的手机，看它的 HiCar 会不会马上自己发起投屏。只建链路，25 秒没动静就断开；广播照旧，失败不影响原来的等待。</string>
 
     <!-- 设置页：开机自动打开 -->
     <string name="settings_boot_title">启动</string>

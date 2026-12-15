@@ -42,9 +42,15 @@ interface SessionSockets {
     }
 }
 
-/** 默认后端：原有 Android VPN、有线以外的会话及桌面工具继续使用 java.net。 */
+/**
+ * 默认后端：原有 Android VPN、有线以外的会话及桌面工具继续使用 java.net。
+ *
+ * 每条 TCP 都关掉 Nagle（`tcpNoDelay`）：协议层是"一帧一次 write"的小包一问一答，
+ * 连着发两帧时（服务列表、时间同步、触摸）后一帧会被 Nagle 压到前一个 ACK 才发，最多多 40 ms。
+ * 接受到的连接同样要设：这是 socket 选项，不是监听上的设置。
+ */
 object SystemSessionSockets : SessionSockets {
-    override fun tcp(): SessionSockets.Tcp = Tcp(Socket())
+    override fun tcp(): SessionSockets.Tcp = Tcp(Socket().apply { tcpNoDelay = true })
 
     override fun listen(host: String, port: Int, backlog: Int): SessionSockets.Listener {
         val socket = ServerSocket()
@@ -83,7 +89,7 @@ object SystemSessionSockets : SessionSockets {
 
     private class Listener(private val server: ServerSocket) : SessionSockets.Listener {
         override val localPort: Int get() = server.localPort
-        override fun accept(): SessionSockets.Tcp = Tcp(server.accept())
+        override fun accept(): SessionSockets.Tcp = Tcp(server.accept().apply { tcpNoDelay = true })
         override fun close() = server.close()
     }
 

@@ -43,7 +43,9 @@ internal class HciEventDispatcher(
                 opcode == HciProtocol.OP_REJECT_CONNECTION_REQUEST ||
                 opcode == HciProtocol.OP_DISCONNECT ||
                 opcode == HciProtocol.OP_AUTHENTICATION_REQUESTED ||
-                opcode == HciProtocol.OP_SET_CONNECTION_ENCRYPTION,
+                opcode == HciProtocol.OP_SET_CONNECTION_ENCRYPTION ||
+                // 车机主动拨号：控制器先回 Command Status，ACL 结果稍后由 Connection Complete 上报。
+                opcode == HciProtocol.OP_CREATE_CONNECTION,
         )
         synchronized(pendingLock) {
             if (!running.get()) return Result.failure(IOException("HCI event reader is closed"))

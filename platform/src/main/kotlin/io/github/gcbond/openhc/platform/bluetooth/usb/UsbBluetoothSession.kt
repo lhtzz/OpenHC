@@ -68,6 +68,17 @@ class UsbBluetoothSession(
     private var nextPresenceCheck = 0L
     private var incomingAddress: String? = null
     private var incomingDeadline = 0L
+
+    /** 车机主动拨号（试验）：正在等 Connection Complete 的手机地址，以及这条 ACL 的空等时限。 */
+    private var pagingAddress: String? = null
+    private var pagingDeadline = 0L
+    private var pagedIdleDeadline = 0L
+
+    /** 最近一次发现广播的数据：主动拨号断开后要重新发一次。 */
+    private var lastDiscoveryData: ByteArray? = null
+
+    /** 主动拨号建的链路被断开之后，要不要把发现广播重新发一次（有的控制器随连接停了广播）。 */
+    private var restartDiscoveryPending = false
     private var phone: Link? = null
     private var serviceHandle = 0x10000L
     private val endpoints = linkedMapOf<Int, UsbRfcommEndpoint>()
@@ -90,6 +101,18 @@ class UsbBluetoothSession(
     ) {
         var encryptionRequested = false
         var receivedAclData = false
+
+        /** 最近一次收到这条 ACL 的数据的时刻（单调时钟毫秒）。 */
+        var lastAclAt: Long = connectedAt
+
+        /** 手机上至少有一条 RFCOMM 通道开着（控制或认证）。 */
+        var rfcommOpen: Boolean = false
+
+        /** 因为太久没开 RFCOMM 被我们主动断开：只记一次，别反复发断开命令。 */
+        var idleDropped: Boolean = false
+
+        /** 这条 ACL 是车机主动拨号建的，不是手机接进来的：等一会儿没有 RFCOMM 就断开。 */
+        var paged = false
     }
 
     fun start() {
@@ -107,6 +130,7 @@ class UsbBluetoothSession(
     /** 只有开机模式且经典蓝牙监听已打开时，才向控制器提交 BLE 发现广播。回调在 USB 工作线程。 */
     fun startDiscovery(data: ByteArray, onResult: (String?) -> Unit) {
         val snapshot = data.copyOf()
+        lastDiscoveryData = snapshot
         post {
             val beacon = discovery
             val problem = when {
@@ -114,6 +138,42 @@ class UsbBluetoothSession(
                 !scanning || endpoints.values.none(UsbRfcommEndpoint::canAccept) -> "USB 经典蓝牙监听还未就绪"
                 else -> beacon.start(snapshot)
             }
+            onResult(problem)
+        }
+    }
+
+    /**
+     * 车机主动拨号（试验）：先建一条到手机 [address] 的 ACL，看手机自己的 HiCar 会不会马上发起 RFCOMM。
+     * 只建 ACL，不发 SDP、不建 RFCOMM；手机没反应就在 [PAGE_IDLE_MS] 后断开，广播照旧。
+     * 回调在 USB 工作线程，交给调用方的是"有没有把建链命令发出去"。
+     */
+    fun page(address: String, onResult: (String?) -> Unit) {
+        post {
+            val adapter = transport
+            val problem = when {
+                adapter == null -> "USB 蓝牙还没就绪"
+                !bootDiscovery -> "只有开机自动发现会主动拨号"
+                phone != null -> "手机已经连上了"
+                pagingAddress != null -> "上一次主动拨号还没结束"
+                else -> {
+                    val raw = HciProtocol.encodeBdAddr(address)
+                    if (raw == null) {
+                        "蓝牙地址格式不对"
+                    } else {
+                        pagingAddress = address
+                        pagingDeadline = now() + PAGE_IDLE_MS
+                        when (val result = adapter.sendCommand(HciProtocol.OP_CREATE_CONNECTION, HciProtocol.encodeCreateConnection(raw), 1_500)) {
+                            is UsbBtHci.HciResult.Ok -> null
+                            is UsbBtHci.HciResult.Failed -> {
+                                pagingAddress = null
+                                pagingDeadline = 0L
+                                "向控制器申请建链失败：${result.reason}"
+                            }
+                        }
+                    }
+                }
+            }
+            if (problem == null) trace.note(Stage.ACL, "车机主动拨号：已向手机申请建链，等 ACL 建立")
             onResult(problem)
         }
     }
@@ -280,6 +340,28 @@ class UsbBluetoothSession(
                 incomingAddress = null
                 trace.note(Stage.TIMEOUT, "USB 蓝牙已接受请求，但等待 ACL 建立超时")
             }
+            if (pagingAddress != null && elapsed >= pagingDeadline) {
+                pagingAddress = null
+                pagingDeadline = 0L
+                trace.note(Stage.TIMEOUT, "车机主动拨号：控制器没有回报 ACL 建立结果")
+            }
+            // 手机建了 ACL、问了 SDP，却一直不开 RFCOMM：这条链路已经僵了（真车 2026-12-15 09:00 里
+            // 手机自己断开重连后 0.4 秒就开好了）。我们主动断开它，让手机重连。
+            val idleLink = phone
+            if (idleLink != null && !idleLink.paged && !idleLink.rfcommOpen && !idleLink.idleDropped &&
+                elapsed - idleLink.lastAclAt >= PHONE_IDLE_MS
+            ) {
+                idleLink.idleDropped = true
+                trace.note(Stage.ACL, "USB 蓝牙：手机 ${PHONE_IDLE_MS / 1000} 秒没有开 RFCOMM，断开这条链路让它重连")
+                adapter.sendCommand(HciProtocol.OP_DISCONNECT, HciProtocol.encodeDisconnect(idleLink.handle), 750)
+            }
+            val paged = phone
+            if (paged != null && pagedIdleDeadline != 0L && elapsed >= pagedIdleDeadline) {
+                pagedIdleDeadline = 0L
+                restartDiscoveryPending = true
+                trace.note(Stage.ACL, "车机主动拨号：手机 ${PAGE_IDLE_MS / 1000} 秒内没有发起 RFCOMM，断开这条链路")
+                adapter.sendCommand(HciProtocol.OP_DISCONNECT, HciProtocol.encodeDisconnect(paged.handle), 750)
+            }
             adapter.pollEvent(if (phone == null) USB_POLL_MS else 0)?.let { processEvent(adapter, it) }
             drainEvents(adapter)
             if (endpoints.values.any(UsbRfcommEndpoint::canAccept)) trace.tick(now())
@@ -295,6 +377,7 @@ class UsbBluetoothSession(
                                 current.receivedAclData = true
                                 trace.note(Stage.ACL_DATA, "USB 蓝牙收到首个 ACL 数据（链路建立后 ${now() - current.connectedAt}ms）")
                             }
+                            current.lastAclAt = now()
                             current.l2cap.onAclData(packet)
                         }
                     }
@@ -318,6 +401,14 @@ class UsbBluetoothSession(
                 val request = HciProtocol.parseConnectionRequest(event) ?: return
                 trace.connectionRequest(request.linkType)
                 val known = !bootDiscovery || readLinkKey(request.bdAddr)?.let { it.fill(0); true } == true
+                // 手机上一条 ACL 还挂着、却一直不开 RFCOMM，它现在又来连：先把旧链路断开，这次先拒，等它重连再接受。
+                val stale = phone
+                if (stale != null && !stale.rfcommOpen && !stale.paged && now() - stale.lastAclAt >= STALE_LINK_MS) {
+                    trace.note(Stage.ACL, "USB 蓝牙：旧链路 ${now() - stale.lastAclAt}ms 没有开 RFCOMM，先断开它；这次请求先拒，等手机重连")
+                    adapter.sendCommand(HciProtocol.OP_DISCONNECT, HciProtocol.encodeDisconnect(stale.handle), 750)
+                    adapter.sendCommand(HciProtocol.OP_REJECT_CONNECTION_REQUEST, request.rawAddr + 0x0f.toByte(), 750)
+                    return
+                }
                 val accept = request.linkType == 1 && phone == null && incomingAddress == null &&
                     known && endpoints.values.any(UsbRfcommEndpoint::canAccept)
                 if (accept) {
@@ -346,8 +437,13 @@ class UsbBluetoothSession(
                 val current = phone ?: return
                 if (disconnected.status == 0 && disconnected.handle == current.handle) {
                     phone = null
+                    pagedIdleDeadline = 0L
                     current.l2cap.close()
                     log("USB 蓝牙 ACL 已断开（原因 0x${disconnected.reason.toString(16)}）")
+                    if (restartDiscoveryPending) {
+                        restartDiscoveryPending = false
+                        restartDiscoveryAfterPage()
+                    }
                 }
             }
             HciProtocol.EVT_AUTHENTICATION_COMPLETE -> onAuthenticated(adapter, event)
@@ -375,14 +471,19 @@ class UsbBluetoothSession(
         val connected = HciProtocol.parseConnectionComplete(event) ?: return
         val address = connected.bdAddr ?: return
         val expected = address == incomingAddress
+        val paged = address == pagingAddress
         if (expected) incomingAddress = null
+        if (paged) {
+            pagingAddress = null
+            pagingDeadline = 0L
+        }
         if (connected.status != 0) {
-            if (expected || event.params[9] == 1.toByte()) {
+            if (expected || paged || event.params[9] == 1.toByte()) {
                 trace.note(Stage.ACL, "USB 蓝牙 ACL 建立失败（状态 0x${connected.status.toString(16)}）")
             }
             return
         }
-        if (!expected || phone != null || event.params[9] != 1.toByte()) {
+        if ((!expected && !paged) || phone != null || event.params[9] != 1.toByte()) {
             if (event.params[9] == 1.toByte()) trace.note(Stage.ACL, "USB 蓝牙 ACL 未对应已接受的请求，已安排断开")
             adapter.sendCommand(HciProtocol.OP_DISCONNECT, HciProtocol.encodeDisconnect(connected.handle), 750)
             return
@@ -394,8 +495,19 @@ class UsbBluetoothSession(
         l2cap.registerService(HciProtocol.L2CAP_PSM_SDP) { bearer ->
             val sdp = SdpServer { endpoints.values.mapNotNull(UsbRfcommEndpoint::serviceRecord) }
             val receive: (ByteArray) -> Unit = { request ->
-                trace.note(Stage.SDP, "USB 蓝牙收到 SDP 服务查询（ACL 建立后 ${now() - current.connectedAt}ms）")
-                l2cap.send(bearer, sdp.handle(request, bearer.peerMtu))
+                val response = sdp.handle(request, bearer.peerMtu)
+                val records = endpoints.values.count { it.serviceRecord() != null }
+                // 手机第一次连上时 SDP 偶尔要来回好几次、几十秒才开 RFCOMM：把问什么、答多少记下来。
+                val continuation = if (response.size >= 3) response[response.size - 1].toInt() and 0xFF else -1
+                trace.note(
+                    Stage.SDP,
+                    "USB 蓝牙收到 SDP 服务查询（ACL 建立后 ${now() - current.connectedAt}ms；类型 " +
+                        "${request[0].toInt() and 0xFF}，请求 ${request.size} 字节，回应 ${response.size} 字节，" +
+                        "MTU ${bearer.peerMtu}，服务 $records 条，续传 ${if (continuation > 0) "还有" else "完"}）",
+                )
+                if (!l2cap.send(bearer, response)) {
+                    trace.note(Stage.SDP, "USB 蓝牙 SDP 回应没发出去（L2CAP 发送失败），手机多半要重问")
+                }
             }
             receive
         }
@@ -405,16 +517,27 @@ class UsbBluetoothSession(
                 { channel -> endpoints[channel]?.canAccept() == true }, log,
             )
             rfcomm.onDlcOpened = { dlc ->
+                current.rfcommOpen = true
                 endpoints[dlc.serverChannel]?.let { endpoint ->
+                    // 手机自己发起了 RFCOMM：主动拨号等的就是这一步，之后不用再限期断开。
+                    pagedIdleDeadline = 0L
                     trace.note(Stage.RFCOMM, "USB 蓝牙 RFCOMM 通道 ${dlc.serverChannel} 已打开（ACL 建立后 ${now() - current.connectedAt}ms）")
                     endpoint.accept(address, rfcomm, dlc, current.encrypted)
                 }
             }
-            rfcomm.onDlcClosed = { channel -> endpoints[channel]?.peerClosed(rfcomm) }
+            rfcomm.onDlcClosed = { channel ->
+                current.rfcommOpen = false
+                endpoints[channel]?.peerClosed(rfcomm)
+            }
             l2cap.onClose(bearer, rfcomm::close)
             rfcomm::onRfcommFrame
         }
         trace.note(Stage.ACL, "USB 蓝牙 ACL 已建立（加密=${if (current.encrypted) "已启用" else "尚未启用"}）")
+        if (paged) {
+            current.paged = true
+            pagedIdleDeadline = now() + PAGE_IDLE_MS
+            trace.note(Stage.ACL, "车机主动拨号：ACL 已建立，等手机自己发起 RFCOMM（${PAGE_IDLE_MS / 1000} 秒内没有就断开）")
+        }
         if (!current.encrypted) {
             securityCommand(adapter, HciProtocol.OP_AUTHENTICATION_REQUESTED, HciProtocol.encodeAuthenticationRequested(current.handle))
         }
@@ -467,7 +590,8 @@ class UsbBluetoothSession(
         }
         if (event.params.size != size) return
         val address = HciProtocol.parseBdAddrBytes(event.params) ?: return
-        if (address != phone?.address && address != incomingAddress) return
+        // 车机主动拨号时，Link Key 请求在 Connection Complete 之前就到，这时 phone 还没建好。
+        if (address != phone?.address && address != incomingAddress && address != pagingAddress) return
         val raw = event.params.copyOfRange(0, 6)
         val store = keys ?: return
         val keyName = "$localAddress/$address"
@@ -523,6 +647,19 @@ class UsbBluetoothSession(
 
     private fun readLinkKey(address: String): ByteArray? = decodeLinkKey(keys?.getString("$localAddress/$address", null))
 
+    /** 车机主动拨号的链路断掉之后，把发现广播重新发一次，广播这条退路继续可用。 */
+    private fun restartDiscoveryAfterPage() {
+        val beacon = discovery ?: return
+        val data = lastDiscoveryData ?: return
+        if (stopRequested.get() || !bootDiscovery) return
+        val problem = beacon.restart(data)
+        if (problem == null) {
+            trace.note(Stage.ACL, "车机主动拨号：已重新开始 BLE 发现广播")
+        } else {
+            trace.note(Stage.ACL, "车机主动拨号：重新开始广播失败：$problem")
+        }
+    }
+
     private fun stopDiscoveryOnWorker(resetOnFailure: Boolean) {
         val failure = discovery?.stop() ?: return
         log("USB BLE 广播未确认停止：$failure")
@@ -575,10 +712,25 @@ class UsbBluetoothSession(
     private fun now() = SystemClock.uptimeMillis()
 
     companion object {
+        /**
+         * 开机发现用的 LE 广播间隔（毫秒）：30 ms，对应 48 × 0.625 ms。
+         * 缩短它只影响手机多久能"看到"车机，不影响功耗（USB 供电）。见 docs/DISCOVERY-CONNECT-LATENCY.md。
+         */
+        const val LE_ADVERTISING_INTERVAL_MS = 30
+
         private const val USB_POLL_MS = 25
         private const val PRESENCE_POLL_MS = 500L
         private const val PERMISSION_TIMEOUT_MS = 60_000L
         private const val INCOMING_TIMEOUT_MS = 5_000L
+        /** 车机主动拨号建的 ACL：这么久还没等到手机发起 RFCOMM 就断开，回到广播等手机的路子。 */
+        private const val PAGE_IDLE_MS = 25_000L
+
+/** 手机建了 ACL 却一直不开 RFCOMM：这么久没收到这条 ACL 的数据就主动断开，让它重连。 */
+private const val PHONE_IDLE_MS = 12_000L
+
+/** 收到新的连接请求时，旧链路已经这么久没数据、也没开 RFCOMM：先断开旧的再说。 */
+private const val STALE_LINK_MS = 5_000L
+
         private const val AUTH_TIMEOUT_MS = 35_000L
         private const val ENCRYPTION_TIMEOUT_MS = 5_000L
         private const val WIRED_ADDRESS_TIMEOUT_MS = 450

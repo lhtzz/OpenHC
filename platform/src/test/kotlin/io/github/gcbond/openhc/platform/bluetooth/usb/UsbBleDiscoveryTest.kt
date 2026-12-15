@@ -23,11 +23,33 @@ class UsbBleDiscoveryTest {
         assertEquals(listOf(0x201c, 0x2006, 0x2008, 0x200a, 0x200a), sent.map { it.first })
         val parameters = sent[1].second
         assertEquals(15, parameters.size)
-        assertContentEquals(byteArrayOf(0x40, 1, 0x40, 1, 3, 0, 0), parameters.copyOfRange(0, 7))
+        // 30 ms = 48 × 0.625 ms = 0x0030（小端 30 00）。原来是 200 ms（0x0140）。
+        assertContentEquals(byteArrayOf(0x30, 0, 0x30, 0, 3, 0, 0), parameters.copyOfRange(0, 7))
         assertContentEquals(byteArrayOf(7, 0), parameters.copyOfRange(13, 15))
+        // 广播间隔在 20 ms～10.24 s 的合法区间里，且最小间隔等于最大间隔（固定间隔）。
+        assertEquals(30, UsbBluetoothSession.LE_ADVERTISING_INTERVAL_MS)
         assertContentEquals((byteArrayOf(data.size.toByte()) + data).copyOf(32), sent[2].second)
         assertContentEquals(byteArrayOf(1), sent[3].second)
         assertContentEquals(byteArrayOf(0), sent[4].second)
+    }
+
+    @Test
+    fun restartStopsTheRunningAdvertisementAndStartsItAgain() {
+        val enables = mutableListOf<Int>()
+        val advert = UsbBleDiscovery { opcode, data ->
+            when (opcode) {
+                0x201c -> UsbBtHci.HciResult.Ok(nonConnectableSupport())
+                0x200a -> {
+                    enables += data.single().toInt()
+                    UsbBtHci.HciResult.Ok(byteArrayOf(0))
+                }
+                else -> UsbBtHci.HciResult.Ok(byteArrayOf(0))
+            }
+        }
+        assertNull(advert.start(byteArrayOf(2, 1, 2)))
+        // 车机主动拨号断开后要重新广播：先停再开，不能因为"上一次还在发"就放弃。
+        assertNull(advert.restart(byteArrayOf(2, 1, 2)))
+        assertEquals(listOf(1, 0, 1), enables)
     }
 
     @Test

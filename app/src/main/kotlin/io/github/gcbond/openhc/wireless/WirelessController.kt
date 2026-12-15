@@ -2,6 +2,7 @@ package io.github.gcbond.openhc.wireless
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.net.wifi.WifiManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -214,6 +215,15 @@ class WirelessController(
     /** 正在等界面带到前台再拨（那 1.5 秒里别的入口不拨，免得拨成另一台）。 */
     private var waitingForUi = false
     private var autoRetry: Runnable? = null
+
+    /**
+     * 到这个时刻之前热点都留着：自动重试排队、以及重试刚开始、新会话还没建出来的一小段空档。
+     * 只靠 autoRetry 判断不够——重试任务会先清掉它再开始新会话，中间那一瞬热点会被关掉（v40241 实测）。
+     */
+    private var keepHotspotWarmUntil = 0L
+
+    /** 投屏中途断开后自动重开过几次（每次用户开始/停止清零，最多两次，避免来回重连）。 */
+    private var dropReconnects = 0
     private var lastWiredActive = false
 
     /**
@@ -262,6 +272,7 @@ class WirelessController(
         usbDiscoveryGate.consume()
         cancelUsbBootProbe()
         cancelAutoRetry()
+        dropReconnects = 0
         begin(Kind.MANUAL, dial = if (wirelessPrefs.usbBluetooth) null else manualDialTarget())
     }
 
@@ -282,6 +293,8 @@ class WirelessController(
         usbDiscoveryGate.consume()
         cancelUsbBootProbe()
         cancelAutoRetry()
+        keepHotspotWarmUntil = 0L
+        dropReconnects = 0
         userStopped = true
         usbPreparation?.let {
             stopUsbPreparation(it)
@@ -390,6 +403,7 @@ class WirelessController(
     private fun stopDisabledUsbDiscovery() {
         if (BootStart.usbDiscoveryWanted(app)) return
         cancelUsbBootProbe()
+        keepHotspotWarmUntil = 0L
         if (cancelAutoRetry()) refreshIdleStatus("关闭了 CM591 开机发现")
         usbPreparation?.takeIf { it.kind == Kind.USB_BOOT }?.let { stopUsbPreparation(it) }
         val current = attempt?.takeIf { it.kind == Kind.USB_BOOT && !it.tearingDown } ?: return
@@ -785,11 +799,22 @@ class WirelessController(
             }
         }
         val settleSeconds = wirelessPrefs.usbBootDelaySeconds
-        val remaining = UsbBootDiscoveryPolicy.coldBootDelayMs(now, automatic, settleSeconds * 1000L)
+        // 本地热点（旧接口）在开机后 30 秒内开不稳：系统 Wi-Fi 服务还没初始化完，热点会被收回、或者
+        // 网卡一直拿不到 IPv4（2026-12-09 日志：19～21 秒开的热点 3/5 次失败，30 秒开的 8/8 次成功）。
+        // 热点是这条连接必须的，所以这次发现整体等够 30 秒；选「车机自带热点」时不碰本地热点，仍按设置的时间起。
+        val hotspotFloorMs =
+            if (automatic && current.carHotspot == null) WirelessNetworkPlan.HOTSPOT_BOOT_SETTLE_MILLIS else 0L
+        val settleMs = maxOf(settleSeconds * 1000L, hotspotFloorMs)
+        val remaining = UsbBootDiscoveryPolicy.coldBootDelayMs(now, automatic, settleMs)
         if (remaining > 0) {
             val task = Runnable { post { startRunnerWhenReady(current) } }
             current.coldBootStart = task
-            DiagnosticLog.log(TAG, "[${current.id}] CM591 冷启动缓冲：已开机 ${now}ms，再等 ${remaining}ms（设定开机后 ${settleSeconds} 秒广播）开始经典蓝牙监听和 BLE 发现")
+            val why = if (settleMs > settleSeconds * 1000L) {
+                "本地热点要等开机后 ${settleMs / 1000} 秒才稳，比设置里的 ${settleSeconds} 秒晚"
+            } else {
+                "设定开机后 ${settleSeconds} 秒广播"
+            }
+            DiagnosticLog.log(TAG, "[${current.id}] CM591 冷启动缓冲：已开机 ${now}ms，再等 ${remaining}ms（$why）开始经典蓝牙监听和 BLE 发现")
             handler.postDelayed(task, remaining)
             return
         }
@@ -1283,6 +1308,23 @@ class WirelessController(
         /** CM591 发现广播已发出：同步预热热点，手机确认后直接加入，不再等认证通过才开。 */
         @Volatile var discoveryAdvertising = false
 
+        /**
+         * 分阶段时刻（单调时钟毫秒，0 = 没到这一步）：广播确认、手机蓝牙连上、认证通过、热点就绪、
+         * 协商确认、连接串发出、手机连上热点上的控制端口、设备会话就绪、PLAY 被接受、第一帧。
+         * 只给收尾时那条耗时摘要用；都在调度线程上写。
+         */
+        var advAt = 0L
+        var phoneBluetoothAt = 0L
+        var authAt = 0L
+        var networkAt = 0L
+        var negotiatedAt = 0L
+        var infoSentAt = 0L
+        var phoneWifiAt = 0L
+        var sessionReadyAt = 0L
+        var playAt = 0L
+        var videoAt = 0L
+        var timingLogged = false
+
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
 
@@ -1441,7 +1483,19 @@ class WirelessController(
         Log.i(TAG, "[${current.id}] $event")
         DiagnosticLog.log(TAG, "[${current.id}] $event")
         // 结束原因按发生的先后记，不等调度线程排到。
-        if (event is WirelessEvent.Ended) current.causes.onSessionEnded(event.reason)
+        if (event is WirelessEvent.Ended) {
+            current.causes.onSessionEnded(event.reason)
+            // 在收尾之前记：收尾自己会关热点，收尾之后再读就分不清是系统关的还是我们关的。
+            val sincePhone = if (current.phoneBluetoothAt != 0L) {
+                "手机连上后 ${SystemClock.elapsedRealtime() - current.phoneBluetoothAt}ms"
+            } else {
+                "手机没连上过"
+            }
+            DiagnosticLog.log(
+                TAG,
+                "[${current.id}] 结束瞬间的热点状态：${hotspotStateText()}；IPv4 网卡：${interfaceText()}；$sincePhone（${event.reason}）",
+            )
+        }
         post {
             if (current !== attempt || current.finished) return@post
             when (event) {
@@ -1449,14 +1503,22 @@ class WirelessController(
                 is WirelessEvent.PairingReady -> current.beacon?.onListenerReady()
                 WirelessEvent.TrustedReconnectReady -> publishUsbDiscovery(current)
                 is WirelessEvent.PhoneBluetoothConnected -> {
+                    val now = SystemClock.elapsedRealtime()
                     current.phoneAddress = event.address
+                    current.phoneBluetoothAt = now
+                    // 用户能看到手机"正在连接"动画的这一刻，热点到底在不在：记下来，省得靠猜。
+                    DiagnosticLog.log(TAG, "[${current.id}] 手机蓝牙连上时：${hotspotStateText()}")
                     current.beacon?.stop("手机经蓝牙连上了")
                     if (current.kind == Kind.USB_BOOT) {
                         stopUsbDiscovery(current)
                         apply(WirelessSignal.Beacon(BeaconStatus.Stopped))
-                        DiagnosticLog.log(TAG, "[${current.id}] 已接到配对手机的蓝牙控制通道（会话开始后 ${SystemClock.elapsedRealtime() - current.startedAt}ms）")
+                        DiagnosticLog.log(TAG, "[${current.id}] 已接到配对手机的蓝牙控制通道（会话开始后 ${now - current.startedAt}ms）")
                     }
                 }
+                // 热点和协商的耗时都记下来：预热有没有赶上、手机隔多久发协商请求，都靠这几个点。
+                is WirelessEvent.WifiNetworkReady -> current.networkAt = SystemClock.elapsedRealtime()
+                is WirelessEvent.DataChannelNegotiated -> current.negotiatedAt = SystemClock.elapsedRealtime()
+                is WirelessEvent.ConnectionInfoSent -> current.infoSentAt = SystemClock.elapsedRealtime()
                 is WirelessEvent.Ended -> {
                     current.beacon?.stop("连接结束")
                     stopUsbDiscovery(current)
@@ -1473,6 +1535,10 @@ class WirelessController(
     /** 广播的情况（调度线程上，ReconnectBeacon 回调）。 */
     private fun onBeaconStatus(current: Attempt, status: BeaconStatus) {
         if (current !== attempt || current.finished) return
+        if (status is BeaconStatus.Advertising && current.advAt == 0L) {
+            current.advAt = SystemClock.elapsedRealtime()
+            DiagnosticLog.log(TAG, "[${current.id}] BLE 广播已在发（第 ${status.publishes} 次，开机后 ${current.advAt}ms）")
+        }
         if (status is BeaconStatus.Failed) Log.w(TAG, "[${current.id}] 广播发不了：${status.reason}，已配对的手机不能自动回连，只能扫码")
         apply(WirelessSignal.Beacon(status))
     }
@@ -1494,12 +1560,43 @@ class WirelessController(
                     val now = SystemClock.elapsedRealtime()
                     // 广播一发出就同步把热点开好：手机确认后通常直接连 WiFi，等认证通过再开容易赶不上。
                     current.discoveryAdvertising = true
-                    DiagnosticLog.log(TAG, "[${current.id}] CM591 已确认启动 BLE 发现广播（开机后 ${now}ms，会话准备后 ${now - current.startedAt}ms）；同步预热热点，等经典蓝牙回连")
+                    if (current.advAt == 0L) current.advAt = now
+                    DiagnosticLog.log(
+                        TAG,
+                        "[${current.id}] CM591 已确认启动 BLE 发现广播（间隔 ${UsbBluetoothSession.LE_ADVERTISING_INTERVAL_MS}ms，" +
+                            "开机后 ${now}ms，会话准备后 ${now - current.startedAt}ms）；同步预热热点，等经典蓝牙回连",
+                    )
                     apply(WirelessSignal.Beacon(BeaconStatus.Advertising(publishes = 1)))
+                    maybePagePhone(current, usb)
                 } else if (current.phoneArrival.tryYield()) {
                     apply(WirelessSignal.Beacon(BeaconStatus.Failed(problem)))
                     endUsbDiscovery(current, "CM591 没能启动开机发现：$problem；可手动开始扫码")
                 }
+            }
+        }
+    }
+
+    /**
+     * 车机主动拨号（试验，设置里默认关）：广播一发出就建一条到上次连成功过的手机的 ACL，
+     * 看手机自己的 HiCar 会不会马上发起 RFCOMM。只建链路；USB 侧 25 秒没等到就自己断开并重发广播。
+     */
+    private fun maybePagePhone(current: Attempt, usb: UsbBluetoothSession) {
+        if (!wirelessPrefs.pagePhoneOnDiscovery) return
+        val address = wirelessPrefs.lastPhone ?: run {
+            DiagnosticLog.log(TAG, "[${current.id}] 车机主动拨号：还没有用无线连成功过的手机，跳过")
+            return
+        }
+        DiagnosticLog.log(TAG, "[${current.id}] 车机主动拨号（试验）：向 ${MacText.mask(address)} 申请建一条 ACL，看手机会不会自己发起投屏")
+        usb.page(address) { problem ->
+            post {
+                if (current !== attempt || current.finished) return@post
+                val line = if (problem == null) {
+                    "车机主动拨号：建链命令已交给控制器，等 ACL 建立"
+                } else {
+                    "车机主动拨号没成：$problem"
+                }
+                Log.i(TAG, "[${current.id}] $line")
+                DiagnosticLog.log(TAG, "[${current.id}] $line")
             }
         }
     }
@@ -1520,14 +1617,31 @@ class WirelessController(
 
     private fun onSessionEvent(current: Attempt, event: SessionEvent) {
         if (current !== attempt || current.finished) return
+        val now = SystemClock.elapsedRealtime()
+        // 耗时摘要用的时刻，都按事件真正到达的先后记。
+        when (event) {
+            is SessionEvent.PhoneConnected -> current.phoneWifiAt = now
+            is SessionEvent.Authenticated -> {
+                current.authAt = now
+                // 认证通过、马上要拿热点给手机的时候，热点在不在（手机连上了 TCP 却没画面时主要看这一行）。
+                DiagnosticLog.log(TAG, "[${current.id}] 手机认证通过时：${hotspotStateText()}")
+            }
+            is SessionEvent.DeviceSessionReady -> current.sessionReadyAt = now
+            SessionEvent.PlayAccepted -> current.playAt = now
+            is SessionEvent.VideoStarted -> current.videoAt = now
+            else -> Unit
+        }
         apply(WirelessSignal.Session(event))
         when (event) {
             // 投屏开始了才算连成功：记下这台手机，之后「自动连接手机」就会拨它。
             is SessionEvent.VideoStarted -> {
                 current.projected = true
-                current.phoneAddress?.takeIf { current.usb == null }?.let { address ->
+                // USB 蓝牙棒连出来的也记下：地址就是手机的公开蓝牙地址，开机发现要拿它主动拨号
+                // （原来只记系统蓝牙的，导致 CM591 用户从来没有「连成功过的手机」，主动拨号永远跳过）。
+                current.phoneAddress?.let { address ->
                     if (wirelessPrefs.rememberPhone(address)) Log.i(TAG, "记下连成功的手机（${MacText.mask(address)}），之后会自动连它")
                 }
+                logTiming(current, "投屏开始")
             }
             is SessionEvent.VideoNegotiated -> {
                 current.touchNegotiated = event.video.touchInput
@@ -1638,8 +1752,53 @@ class WirelessController(
         afterAttempt(current)
     }
 
+    /**
+     * 一条分阶段耗时摘要，格式固定、便于实车对照：
+     * `连接耗时（投屏开始）：广播 3200ms｜蓝牙 1800ms｜认证 1200ms｜热点 -1500ms｜协商 1000ms｜...｜合计 10700ms（开机后 26000ms）`。
+     *
+     * 每个数字是与上一阶段的差值；负数表示这一步比上一阶段更早就绪（例如热点是预热好的，认证通过时它早就在了）。
+     * 只打一条：投屏开始时打，没到投屏就结束的在收尾时打。
+     */
+    private fun logTiming(current: Attempt, why: String) {
+        if (current.timingLogged) return
+        current.timingLogged = true
+        val marks = listOf(
+            "广播" to current.advAt,
+            "蓝牙" to current.phoneBluetoothAt,
+            "认证" to current.authAt,
+            "热点" to current.networkAt,
+            "协商" to current.negotiatedAt,
+            "连接串" to current.infoSentAt,
+            "入网" to current.phoneWifiAt,
+            "会话" to current.sessionReadyAt,
+            "PLAY" to current.playAt,
+            "首帧" to current.videoAt,
+        )
+        var last = current.startedAt
+        val parts = ArrayList<String>(marks.size + 1)
+        for ((label, at) in marks) {
+            if (at == 0L) continue
+            parts += "$label ${at - last}ms"
+            // 热点常常比认证更早就绪：这一格的差值是负的，但后面的阶段仍从较晚的那个时刻算。
+            if (at > last) last = at
+        }
+        val end = if (current.videoAt != 0L) current.videoAt else SystemClock.elapsedRealtime()
+        parts += "合计 ${end - current.startedAt}ms（开机后 ${end}ms）"
+        val text = "连接耗时（$why）：${parts.joinToString("｜")}"
+        Log.i(TAG, "[${current.id}] $text")
+        DiagnosticLog.log(TAG, "[${current.id}] $text")
+    }
+
     /** 一次连接收尾之后：回到空闲（更新空闲说明、退出前台）。 */
     private fun afterAttempt(current: Attempt) {
+        logTiming(current, if (current.projected) "投屏结束" else "连接结束")
+        // 断开时热点到底还在不在：视频/保活 socket 报网络错误时，这一行能区分是热点没了还是手机走了。
+        val endedAt = SystemClock.elapsedRealtime()
+        val projectedSeconds = if (current.videoAt != 0L) (endedAt - current.videoAt) / 1000 else 0
+        DiagnosticLog.log(
+            TAG,
+            "[${current.id}] 连接结束时的热点状态：${hotspotStateText()}；IPv4 网卡：${interfaceText()}；这次投屏 $projectedSeconds 秒",
+        )
         // 热点跟着连接走：连接结束就关、复查车机 WiFi（见 [syncHotspotStandby]）。不再自动回到等待。
         lastEndByUser = current.stopReason == StopReason.USER
         if (current.usb != null && current.appHotspotRequested) wifiRestore.onConnectionOver(lastEndByUser)
@@ -1650,6 +1809,22 @@ class WirelessController(
         val usbDiscovery = current.kind == Kind.USB_BOOT
         if (usbDiscovery && retryUsbDiscovery(current, reason)) return
         if (usbDiscovery) usbBootRetryBudget = null
+        // 投屏好好的突然断（手机/网络侧掉线）：自动重开一次发现，省得车主自己点。
+        // 只对开机自动发现、投屏满一分钟的那种；每次开始/停止清零，最多两次。
+        if (current.projected && current.videoAt != 0L && current.stopReason == null &&
+            endedAt - current.videoAt >= 60_000L && usbDiscovery && dropReconnects < 2 &&
+            BootStart.usbDiscoveryWanted(app)
+        ) {
+            dropReconnects++
+            DiagnosticLog.log(TAG, "投屏中途断开：8 秒后自动重新开始 CM591 发现（第 $dropReconnects/2 次）")
+            handler.postDelayed({
+                post {
+                    if (attempt == null && usbPreparation == null && !userStopped && BootStart.usbDiscoveryWanted(app)) {
+                        begin(Kind.USB_BOOT)
+                    }
+                }
+            }, 8_000L)
+        }
         restoreWiredAfterWireless(
             current.resumeWiredAfter && (current.usb != null || !wirelessPrefs.wiredOnly),
             usbDiscovery && current.stopReason == null,
@@ -1693,6 +1868,8 @@ class WirelessController(
             }
         }
         DiagnosticLog.log(TAG, "CM591 本次未连成：$reason；${retry.delayMs}ms 后自动重试 ${retry.number}/${retry.total}")
+        // 重试排队 + 重试刚起的空档里热点不关（含切换窗口），避免关掉再开、以及旧接口重开拿不到 IPv4。
+        keepHotspotWarmUntil = SystemClock.elapsedRealtime() + retry.delayMs + 3_000L
         autoRetry = task
         autoRetryPending = true
         notifyHost()
@@ -1763,35 +1940,109 @@ class WirelessController(
     }
 
     /**
-     * 按现在的情况开着或关掉留着的热点。有连接在进行就开着；CM591 发现广播一发出也提前开好，
-     * 手机确认后直接加入，不用等认证通过（车机主动回连仍等连上手机的蓝牙控制通道）；连接结束
-     * （或切到仅有线、有线接手）就关掉，「退出后恢复车机 WiFi」开着时复查车机 WiFi（下一次又开热点时作废）。
+     * 按现在的情况开着或关掉留着的热点。有连接在进行就开着；能确定手机就在旁边时提前开好，
+     * 认证通过后直接接手，不用等 [WirelessAction.StartWifiNetwork]（手机认证成功后大约 1 秒才发协商请求，
+     * 热点那时才开就排在认证之后，白等一两秒）。连接结束（或切到仅有线、有线接手）就关掉，
+     * 「退出后恢复车机 WiFi」开着时复查车机 WiFi（下一次又开热点时作废）。
      */
     private fun syncHotspotStandby() {
         val current = attempt
-        // 车机主动回连要等车机连上手机的蓝牙控制通道才开：手机不在旁边时不顶掉车机自己的 WiFi。
         // 用车机自带热点的连接不开本地热点：开本地热点会把车主开的热点挤掉。
-        // CM591 开机发现在广播发出后就预热（discoveryAdvertising），缩短手机确认后的等待。
-        val wanted = current != null && current.carHotspot == null && !wirelessPrefs.wiredOnly && !wiredActive() &&
-            when (current.kind) {
-                Kind.USB_BOOT -> current.discoveryAdvertising
-                else -> current.usb == null &&
-                    (current.kind != Kind.RECONNECT || current.phoneArrival.phoneConnected)
+        // 各入口的预热时机：
+        // - CM591 开机发现：广播一发出就开（手机确认后直接加入）；
+        // - 车机主动回连：等连上手机的蓝牙控制通道才开（手机不在旁边时不顶掉车机自己的 WiFi）；
+        // - 手动扫码 / 自动等待：系统蓝牙路径一点「开始」就开；USB 蓝牙棒要等手机蓝牙连上来
+        //   （USB 路径要等车主先授权、再扫码，手机没出现之前不动车机的 WiFi）。
+        // 自动重试排队期间热点不关：关掉再开要隔 3.5 秒，这台车机的旧接口热点重开经常拿不到 IPv4
+        // （2026-12-09 12:25:51 的重试就是这么失败的），用户还会看到热点图标闪一下。
+        val retryQueued = autoRetry != null
+        val retryWarm = SystemClock.elapsedRealtime() < keepHotspotWarmUntil
+        val wanted = (current != null || retryQueued || retryWarm) && current?.carHotspot == null &&
+            !wirelessPrefs.wiredOnly && !wiredActive() &&
+            when {
+                current == null -> true
+                // 一次开机发现里热点开好就一直留着；重试排队、重试刚起的空档里也别关。
+                current.kind == Kind.USB_BOOT -> current.discoveryAdvertising || retryQueued || retryWarm || hotspotStandby
+                current.kind == Kind.RECONNECT -> current.phoneArrival.phoneConnected || hotspotStandby
+                current.usb == null -> true
+                else -> current.phoneArrival.phoneConnected || hotspotStandby
             }
         if (wanted == hotspotStandby) return
         hotspotStandby = wanted
         if (wanted) {
+            val why = when {
+                current?.kind == Kind.USB_BOOT -> "发现广播已发出"
+                current?.phoneArrival?.phoneConnected == true -> "手机蓝牙已连上"
+                else -> "已开始等手机"
+            }
+            logStandby("[${current?.id}] 预热热点（$why）：认证通过后直接接手，不再等 StartWifiNetwork")
             warmHotspot()
         } else {
+            val id = current?.id
+            logStandby(if (id == null) "热点不再留着：没有连接在用" else "无线 #$id 的热点不再留着：连接结束、让给有线或切到仅有线")
             LocalHotspotOwner.existing()?.coolDown()
             wifiRestore.onConnectionOver(userStopped = lastEndByUser)
         }
     }
 
+    /** 本机网卡的 IPv4 情况，写成一行给日志用（只列名和数量，不列地址）。 */
+    private fun interfaceText(): String = try {
+        val parts = ArrayList<String>(6)
+        val all = java.net.NetworkInterface.getNetworkInterfaces()
+        while (all != null && all.hasMoreElements()) {
+            val nif = all.nextElement()
+            if (!nif.isUp || nif.isLoopback) continue
+            var count = 0
+            val addresses = nif.inetAddresses
+            while (addresses.hasMoreElements()) {
+                val address = addresses.nextElement()
+                if (address is java.net.Inet4Address && !address.isLinkLocalAddress) count++
+            }
+            if (count > 0) parts += "${nif.name}=$count"
+            if (parts.size >= 8) break
+        }
+        if (parts.isEmpty()) "没有 IPv4 网卡" else parts.joinToString("，")
+    } catch (e: RuntimeException) {
+        "读不到网卡（${e.javaClass.simpleName}）"
+    } catch (e: java.net.SocketException) {
+        "读不到网卡（${e.javaClass.simpleName}）"
+    }
+
+    /** 系统热点和车机 WiFi 现在的状态，写成一行给日志用（13=热点开启，11=关闭，12=正在开，14=失败）。 */
+    private fun hotspotStateText(): String {
+        val wifi = try {
+            app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        } catch (e: RuntimeException) {
+            null
+        } ?: return "读不到系统的 WiFi 服务"
+        val ap = try {
+            LegacyHotspot.state(wifi)
+        } catch (e: RuntimeException) {
+            -1
+        }
+        val station = try {
+            wifi.isWifiEnabled
+        } catch (e: RuntimeException) {
+            false
+        }
+        return "系统 AP 状态=$ap，车机 WiFi ${if (station) "开着" else "关着"}"
+    }
+
+    /** 预热相关的事件同时进 logcat 和诊断日志（USB 车机上只有后者取得到）。 */
+    private fun logStandby(message: String) {
+        Log.i(TAG, message)
+        DiagnosticLog.log(TAG, message)
+    }
+
     /** 申请把热点开好留着；之前排的「恢复车机 WiFi」复查作废（WiFi 马上又会被热点顶掉）。 */
     private fun warmHotspot() {
         wifiRestore.onHotspotRequested()
-        LocalHotspotOwner.get(app).keepWarm { Log.i(TAG, "热点：$it") }
+        val usb = attempt?.usb != null
+        LocalHotspotOwner.get(app).keepWarm { line ->
+            Log.i(TAG, "热点（预热）：$line")
+            // 系统蓝牙路径的热点过程原来只进 logcat；USB 路径的日志要能导出，这里一并写诊断日志。
+            if (usb) DiagnosticLog.log(TAG, "热点（预热）：$line")
+        }
     }
 
     private companion object {

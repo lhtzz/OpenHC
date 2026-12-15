@@ -617,6 +617,25 @@ class WirelessReceiverSessionTest {
             ),
             d.tick(6_000),
         )
+        // 手机只是卡了一下，值得整次重试（开机发现会按 5/10/15 秒再试）。
+        assertEquals(WirelessEndReason.RetryHint.AUTH_CHANNEL_TIMEOUT, assertIs<WirelessEndReason.Failed>(d.ended()).retryHint)
+    }
+
+    /** 手机握手完成后既不请求认证子通道、也不关连接：不能一直等下去（真车 2026-12-09 08:33 见过这种）。 */
+    @Test
+    fun phoneThatNeverRequestsAuthSubchannelTimesOut() {
+        val d = Driver()
+        d.start()
+        d.connectBluetooth()
+        assertEquals(
+            listOf("event BluetoothHandshakeCompleted(加密=true)"),
+            d.btData(WirelessChannel.BLUETOOTH_CONTROL, "hs"),
+        )
+        assertEquals(21_000L, d.session.nextTickAtMillis)
+        assertEquals(emptyList(), d.tick(20_999))
+        val ended = d.tick(21_000)
+        assertTrue(ended.toString().contains("没有请求认证子通道"))
+        assertEquals(WirelessEndReason.RetryHint.AUTH_CHANNEL_TIMEOUT, assertIs<WirelessEndReason.Failed>(d.ended()).retryHint)
     }
 
     @Test

@@ -763,6 +763,15 @@ internal class SettingsView(private val menu: MenuContext) : LinearLayout(menu) 
                 wireless?.onUsbDiscoverySettingsChanged()
                 rebuild()
             }
+            rows += switchRow(
+                context = context,
+                title = context.getString(R.string.settings_usb_page_phone),
+                description = context.getString(R.string.settings_usb_page_phone_hint),
+                checked = wirelessPrefs.pagePhoneOnDiscovery,
+            ) { value ->
+                wirelessPrefs.pagePhoneOnDiscovery = value
+                rebuild()
+            }
         } else if (systemAutoAvailable) {
             rows += switchRow(
                 context = context,
