@@ -433,14 +433,14 @@ class HiCarAuthSessionTest {
         s.feed(bytes(handshake(true)))
         val invalid = assertFailsWith<MalformedMessageException> { s.feed(byteArrayOf(0) + bytes(handshake(true))) }
         assertIs<AuthJsonBoundaryException>(invalid.cause)
-        assertEquals("认证消息必须是 JSON 对象（边界：NUL）", invalid.message)
+        assertEquals("认证消息必须是 JSON 对象（边界：NUL，首字节 0x00）", invalid.message)
         assertTrue(s.isFinished)
         assertEquals(emptyList(), s.feed(bytes(handshake(true))))
 
         val framer = AuthJsonFramer()
         val text = bytes("x-private")
         val diagnostic = assertFailsWith<MalformedMessageException> { framer.feed(text, 0, text.size) }
-        assertEquals("认证消息必须是 JSON 对象（边界：其它 ASCII 字符）", diagnostic.message)
+        assertEquals("认证消息必须是 JSON 对象（边界：其它 ASCII 字符，首字节 0x78）", diagnostic.message)
     }
 
     @Test

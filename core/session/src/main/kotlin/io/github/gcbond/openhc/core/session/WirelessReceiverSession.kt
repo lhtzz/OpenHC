@@ -958,9 +958,10 @@ class WirelessReceiverSession internal constructor(
         try {
             block(out)
         } catch (e: MalformedMessageException) {
-            // 已知手机进入免码认证后，线流边界偶发坏帧可让调用方按同一预算重新连接；
+            // 免码回连（只接受已配对手机）时线流边界偶发坏帧可让调用方按同一预算重新连接；
             // 本次认证仍终止，不接受坏帧，不改变普通扫码和真实认证拒绝。
-            val retry = if (config.trustedReconnectOnly && authMode == AuthMode.TRUSTED_RECONNECT && !authSucceeded &&
+            // 真车 2026-12-16 08:24 见过坏帧出现在手机发 hello 之前（那时 authMode 还不知道），也要能重试。
+            val retry = if (config.trustedReconnectOnly && !authSucceeded &&
                 activeStep == WirelessStep.AUTH && e.cause is AuthJsonBoundaryException
             ) WirelessEndReason.RetryHint.TRUSTED_AUTH_JSON_BOUNDARY else null
             finish(WirelessEndReason.Failed(activeStep, "数据格式不对：${e.message}", retry), nowMillis, out)

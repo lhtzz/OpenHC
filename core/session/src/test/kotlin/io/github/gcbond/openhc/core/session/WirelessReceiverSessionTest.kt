@@ -202,7 +202,7 @@ class WirelessReceiverSessionTest {
     }
 
     @Test
-    fun retryHintIsOnlyForAnInvalidBoundaryAfterAnExistingTrustedDeviceHandshake() {
+    fun retryHintIsOnlyForAnInvalidBoundaryOnTrustedReconnect() {
         fun readyForAuth(trustedOnly: Boolean, hello: Boolean = true): Driver = Driver(trustedReconnectOnly = trustedOnly).apply {
             start()
             connectBluetooth()
@@ -221,7 +221,11 @@ class WirelessReceiverSessionTest {
         assertEquals(WirelessStep.AUTH, trusted.step)
         assertEquals(WirelessEndReason.RetryHint.TRUSTED_AUTH_JSON_BOUNDARY, trusted.retryHint)
         assertNull(failure(readyForAuth(false), AuthJsonBoundaryException()).retryHint)
-        assertNull(failure(readyForAuth(true, hello = false), AuthJsonBoundaryException()).retryHint)
+        // 坏帧出现在手机发 hello 之前（还不知道是不是免码回连）：开机发现只接已配对手机，同样给一次重试。
+        assertEquals(
+            WirelessEndReason.RetryHint.TRUSTED_AUTH_JSON_BOUNDARY,
+            failure(readyForAuth(true, hello = false), AuthJsonBoundaryException()).retryHint,
+        )
         assertNull(failure(readyForAuth(true), null).retryHint)
 
         val rejected = readyForAuth(true)

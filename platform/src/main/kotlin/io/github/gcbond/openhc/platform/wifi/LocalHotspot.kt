@@ -215,6 +215,9 @@ class LocalHotspotOwner private constructor(context: Context) {
         /** 已经记过「正在被系统关闭」：同一次关闭只记一行。 */
         private var disablingNoted = false
 
+        /** 上一次看到的有 IPv4 的接口摘要，用来记「车机网卡变化」。 */
+        private var lastInterfaceSummary: String? = null
+
         /** 会话期间车机 WiFi 被打开的记录：单射频车机上这会直接顶掉热点。 */
         private var stationOnNoted = false
 
@@ -349,14 +352,19 @@ class LocalHotspotOwner private constructor(context: Context) {
             } else if (state == WIFI_AP_STATE_ENABLED) {
                 disablingNoted = false
             }
-            // 每 2 秒看一眼热点网卡还有没有 IPv4：系统重配网卡时 AP 状态可能还是 13，但地址已经没了，会话随后就断。
-            if (state == WIFI_AP_STATE_ENABLED && apTicks % AP_ADDRESS_CHECK_TICKS == 0 && !addressLostNoted) {
+            // 每 2 秒看一眼有 IPv4 的接口：热点地址掉了会留下记录；车机自己的网络（ppp0 等）进出也记一行，
+            // 用来核对「投屏中途断开」是不是车机网络被系统重置（2026-12-16 两次断开前 ppp0 都消失过）。
+            if (apTicks % AP_ADDRESS_CHECK_TICKS == 0) {
                 val addresses = snapshot()
-                if (!LocalHotspotRules.hasPossibleHotspotIpv4(addresses, null)) {
+                val summary = LocalHotspotRules.addressSnapshotSummary(addresses)
+                val before = lastInterfaceSummary
+                if (before != null && before != summary) log("车机网卡变化：$before → $summary")
+                lastInterfaceSummary = summary
+                if (state == WIFI_AP_STATE_ENABLED && !addressLostNoted && !LocalHotspotRules.hasPossibleHotspotIpv4(addresses, null)) {
                     addressLostNoted = true
                     log(
                         "热点网卡上没有 IPv4 地址了（系统 AP 状态=$state，有 IPv4 的接口 " +
-                            "${LocalHotspotRules.addressSnapshotSummary(addresses)}）：热点被系统重配了，会话可能要断",
+                            "$summary）：热点被系统重配了，会话可能要断",
                     )
                 }
             }

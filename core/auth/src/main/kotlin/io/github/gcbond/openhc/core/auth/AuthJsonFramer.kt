@@ -49,7 +49,12 @@ internal class AuthJsonFramer(private val maxMessageBytes: Int = MAX_MESSAGE_BYT
                             in 128..255 -> "高位字节"
                             else -> "其它 ASCII 字符"
                         }
-                        throw MalformedMessageException("认证消息必须是 JSON 对象（边界：$kind）", AuthJsonBoundaryException())
+                        // 首字节写进诊断（一个字节，不是报文内容）：看清手机发来的到底是什么字符。
+                        val firstByte = "%02X".format(b)
+                        throw MalformedMessageException(
+                            "认证消息必须是 JSON 对象（边界：$kind，首字节 0x$firstByte）",
+                            AuthJsonBoundaryException(),
+                        )
                     }
                 }
             }
